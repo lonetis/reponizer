@@ -6,6 +6,10 @@ import { errorMessage } from "./util";
 const execFileAsync = promisify(execFile);
 
 const TERMINAL_APP_ID = "com.apple.Terminal";
+const REX_APP_ID = "com.superlogical.rex";
+
+/** osascript's code for a refused Apple event: the user has not allowed Raycast to control the app. */
+const APPLE_EVENTS_NOT_AUTHORIZED = -1743;
 
 /**
  * Builds the `/usr/bin/open` argv that opens `dir` in the given terminal app.
@@ -39,6 +43,23 @@ function openArgs(app: Application | undefined, dir: string): string[] {
   }
 }
 
+/** Runs a JXA script, passing `args` to its `run` function; rejects with osascript's own error. */
+async function runJxa(script: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, ...args]);
+    return stdout.trim();
+  } catch (error) {
+    // execFile's own message repeats the command line, script included; osascript's stderr
+    // reads "execution error: Error: Error: <message> (-2700)".
+    const stderr = ((error as { stderr?: string }).stderr ?? "").trim();
+    const reason = stderr.replace(/^execution error: (?:Error: )*/, "").replace(/ \(-?\d+\)$/, "");
+    if (stderr.endsWith(`(${APPLE_EVENTS_NOT_AUTHORIZED})`)) {
+      throw new Error(`${reason} Allow Raycast under System Settings › Privacy & Security › Automation.`);
+    }
+    throw new Error(reason || errorMessage(error));
+  }
+}
+
 /**
  * JXA run by `openTerminalAppTab`. Terminal.app has neither a URL scheme nor a scripting
  * command for tabs, but it provides the "New Terminal Tab at Folder" service (a tab of the
@@ -66,23 +87,27 @@ function run([bundleId, dir]) {
 
 /** Opens `dir` as a tab of a running Terminal.app; resolves false when Terminal is not running. */
 async function openTerminalAppTab(dir: string): Promise<boolean> {
-  try {
-    const { stdout } = await execFileAsync("/usr/bin/osascript", [
-      "-l",
-      "JavaScript",
-      "-e",
-      TERMINAL_APP_TAB_SCRIPT,
-      TERMINAL_APP_ID,
-      dir,
-    ]);
-    return stdout.trim() === "opened";
-  } catch (error) {
-    // execFile's own message repeats the command line, script included; osascript's stderr
-    // reads "execution error: Error: Error: <message> (-2700)".
-    const stderr = ((error as { stderr?: string }).stderr ?? "").trim();
-    const reason = stderr.replace(/^execution error: (?:Error: )*/, "").replace(/ \(-?\d+\)$/, "");
-    throw new Error(reason || errorMessage(error));
-  }
+  return (await runJxa(TERMINAL_APP_TAB_SCRIPT, [TERMINAL_APP_ID, dir])) === "opened";
+}
+
+/**
+ * JXA run by `openRexSession`. Rex's scripting dictionary creates a session with a name and
+ * a starting folder and shows it, launching Rex when it is not running; `activate` brings
+ * Rex to the front, as `open` does for the other terminals. Neither the open-folder event
+ * (a tab of the session Rex shows) nor the "New Rex Session at Folder" service (a generated
+ * name) can name the session. Apple events need Raycast's Automation permission for Rex,
+ * which macOS asks for once.
+ */
+const REX_SESSION_SCRIPT = `
+function run([bundleId, name, dir]) {
+  const rex = Application(bundleId);
+  rex.newSession({ named: name, at: dir });
+  rex.activate();
+}`;
+
+/** Opens `dir` in a new Rex session named `name`. */
+async function openRexSession(dir: string, name: string): Promise<void> {
+  await runJxa(REX_SESSION_SCRIPT, [REX_APP_ID, name, dir]);
 }
 
 /**
@@ -98,10 +123,12 @@ function launchEnv(): NodeJS.ProcessEnv {
 
 /**
  * Opens `dir` in the configured terminal app, adapting the launch command to the app:
- * a new tab where the terminal offers one without extra setup, otherwise a new window.
+ * Rex gets a new session named `name` (the repository's name); other terminals get a new
+ * tab where they offer one without extra setup, otherwise a new window.
  */
-export async function openInTerminal(app: Application | undefined, dir: string): Promise<void> {
-  const isTerminalApp = (app ? app.bundleId : TERMINAL_APP_ID)?.toLowerCase() === TERMINAL_APP_ID.toLowerCase();
-  if (isTerminalApp && (await openTerminalAppTab(dir))) return;
+export async function openInTerminal(app: Application | undefined, dir: string, name: string): Promise<void> {
+  const id = (app ? app.bundleId : TERMINAL_APP_ID)?.toLowerCase();
+  if (id === REX_APP_ID) return openRexSession(dir, name);
+  if (id === TERMINAL_APP_ID.toLowerCase() && (await openTerminalAppTab(dir))) return;
   await execFileAsync("/usr/bin/open", openArgs(app, dir), { env: launchEnv() });
 }

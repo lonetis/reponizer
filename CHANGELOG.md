@@ -1,5 +1,9 @@
 # Reponizer Changelog
 
+## [Rex] - {PR_MERGE_DATE}
+
+- Open in Terminal (`⌘T`) opens the repository in Rex as a new session named after the repository; macOS asks once to let Raycast control Rex
+
 ## [Daily Pull] - {PR_MERGE_DATE}
 
 - Pull All Repositories Daily: a new command, disabled by default, that runs Pull All once a day in the background — same fast-forward-only pulls that skip dirty repositories; its subtitle shows when it last ran and how it went, and failures mark the command with the error

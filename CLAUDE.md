@@ -54,7 +54,11 @@ src/
                         Warp's `new_tab` URL, a running Terminal.app via its "New Terminal Tab at
                         Folder" service (NSPerformService in JXA; needs no permission) — else a window:
                         kitty/Alacritty/WezTerm take the cwd as launch args via `open -n --args`;
-                        strips LANG/LC_* — `open` forwards env, Raycast's BCP-47 LC_ALL breaks shells
+                        strips LANG/LC_* — `open` forwards env, Raycast's BCP-47 LC_ALL breaks shells.
+                        Rex instead gets a new session named after the repository, via its sdef
+                        `new session named … at …` in JXA (the open-folder event only adds a tab, the
+                        "New Rex Session at Folder" service picks a random name); that Apple event
+                        needs Raycast's Automation permission for Rex, so -1743 errors say where to grant it
     cache.ts            Raycast Cache read/write + reconcile/refresh helpers
     ops.ts              fetch/pull/publish/clone/relocate/prune, bulk runner, result summaries
     targets.ts          Where a new repository goes: known hosts/namespaces under the root, searchable
