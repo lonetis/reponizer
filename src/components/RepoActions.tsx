@@ -115,7 +115,7 @@ function OpenActions({ entry }: { entry: RepoEntry }) {
           shortcut={{ modifiers: ["cmd"], key: "t" }}
           onAction={async () => {
             try {
-              await openInTerminal(config.terminalApp, entry.fullPath);
+              await openInTerminal(config.terminalApp, entry.fullPath, entry.name);
               await closeMainWindow();
             } catch (error) {
               await showToast({
