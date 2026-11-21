@@ -16,11 +16,12 @@ export interface RepoTarget {
 /**
  * Namespaces already present under the root, grouped by host segment and stripped of it:
  * `github.com/owner/repo` and `gitlab.com/group/sub/repo` yield
- * `github.com → ["owner"]` and `gitlab.com → ["group", "group/sub"]`.
+ * `github.com → ["owner"]` and `gitlab.com → ["group", "group/sub"]`. Projects name no host.
  */
 export function knownNamespaces(entries: RepoEntry[]): Map<string, string[]> {
   const byHost = new Map<string, Set<string>>();
   for (const entry of entries) {
+    if (entry.project) continue;
     const segments = entry.group.split("/").filter((segment) => segment && segment !== ".");
     if (segments.length < 2) continue;
     const [host, ...rest] = segments;
@@ -62,6 +63,7 @@ export function targetOptions(known: string[], current: string, typed: string): 
 export function primaryHost(entries: RepoEntry[]): string | undefined {
   const counts = new Map<string, number>();
   for (const entry of entries) {
+    if (entry.project) continue;
     const host = entry.relativePath.split("/")[0];
     if (host) counts.set(host, (counts.get(host) ?? 0) + 1);
   }
@@ -123,19 +125,34 @@ export function planTarget(config: Config, input: TargetInput): PlannedTarget | 
 
 /**
  * Why a new repository must not go to `relativePath`, judged from the index: the place is taken, it
- * lies inside another repository or offloaded placeholder, or it is deeper than the scan reaches. The
- * scan stops at the first two and never gets to the last, so the repository would drop out of the list
- * on the next rescan. Paths compare case-insensitively, like the default macOS file system.
+ * lies inside another repository or offloaded placeholder or inside the projects folder, or it is
+ * deeper than the scan reaches. The scan stops at the first two, skips the third and never gets to the
+ * last, so the repository would drop out of the list on the next rescan. Paths compare
+ * case-insensitively, like the default macOS file system.
  */
 export function placementProblem(config: Config, entries: RepoEntry[], relativePath: string): string | undefined {
   const wanted = relativePath.toLowerCase();
   for (const entry of entries) {
+    // A project's relativePath is relative to the projects folder, not to the root.
+    if (entry.project) continue;
     const existing = entry.relativePath.toLowerCase();
     if (wanted === existing) return `${entry.relativePath} already exists.`;
     if (wanted.startsWith(`${existing}/`)) return `That would be inside ${entry.relativePath}.`;
+  }
+  const projectsRoot = config.projectsRoot?.toLowerCase();
+  const destination = path.join(config.root, relativePath).toLowerCase();
+  if (projectsRoot && (destination === projectsRoot || destination.startsWith(projectsRoot + path.sep))) {
+    return "That would be inside the projects folder.";
   }
   if (relativePath.split("/").length > config.maxDepth) {
     return `That is deeper than the scan depth (${config.maxDepth}) — raise “Max Scan Depth” first.`;
   }
   return undefined;
+}
+
+/** Why a new project must not be called `name`: a project of that name exists (case-insensitively, as above). */
+export function projectPlacementProblem(entries: RepoEntry[], name: string): string | undefined {
+  const wanted = name.trim().toLowerCase();
+  const taken = entries.find((entry) => entry.project && entry.name.toLowerCase() === wanted);
+  return taken && `Project ${taken.name} already exists.`;
 }

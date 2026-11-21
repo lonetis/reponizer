@@ -31,7 +31,8 @@ src/
                         fork wording/field helpers the clone form's fork variant reuses
     remoteOutcome.ts    showRemoteOutcome: one toast for a RemoteOutcome (create + both fork forms)
     CreateRepoForm.tsx  Create form shared by the command and the list action (⌘N); the caller's
-                        onCreated refreshes the index and navigates
+                        onCreated refreshes the index and navigates. While projects are on, a "Type"
+                        dropdown switches between repository, project with git, and project without git
     TargetDropdownItems.tsx  Host/namespace dropdown items (function, not component — see Gotchas)
   hooks/
     useRepoIndex.ts     Cache-first index hook: instant render, background rescan
@@ -39,14 +40,17 @@ src/
   lib/
     types.ts            All shared types (Repo, OffloadedRepo, RepoIndex, RemoteCheck, ForkInfo, …)
     config.ts           Preferences → Config (root, depth, protocol, network concurrency, apps,
-                        upstreamRemoteName, defaultNamespaces — one default namespace per host)
+                        upstreamRemoteName, defaultNamespaces — one default namespace per host,
+                        projectsRoot — absolute, undefined while the projects checkbox is off)
                         + host rules (aliases, host-only, push-to-create)
     git.ts              execFile wrapper: PATH fix, GIT_TERMINAL_PROMPT=0, ssh BatchMode,
                         1Password SSH agent fallback, timeouts, GitError with stderr,
                         `-c log.showSignature=false` (user config would put signature checks into parsed stdout)
-    scan.ts             Directory walk: finds .git dirs and offload placeholders
+    scan.ts             Directory walk: finds .git dirs and offload placeholders (skipping the projects
+                        folder); findProjectDirs lists the projects folder one level deep
     status.ts           Parser for `git status --porcelain=v2 --branch`
-    remotes.ts          URL parse/normalize/convert, expected-origin derivation, checkRemotes
+    remotes.ts          URL parse/normalize/convert, expected-origin derivation, checkRemotes,
+                        checkProjectRemotes (git projects), originUrlOf (any entry kind)
     inspect.ts          Per-repo inspection, index building, duplicate marking
     sizes.ts            Batched `du -sk`
     terminal.ts         Open-in-terminal launch: a tab of the front window (a window when none is open)
@@ -64,12 +68,14 @@ src/
     targets.ts          Where a new repository goes: known hosts/namespaces under the root, searchable
                         dropdown options (targetOptions), initial host/namespace, planTarget
                         (validated host/namespace/name → URL + path), placementProblem (taken,
-                        nested in a repo, or deeper than the scan)
+                        nested in a repo or the projects folder, or deeper than the scan),
+                        projectPlacementProblem (project name taken)
     fork.ts             Fork detection (upstream remote + divergence), fork planning on top of
                         planTarget, execution (relocate/clone, rewire remotes → provisionRemote),
                         ff-only upstream sync
     create.ts           Repository creation: planCreate on top of planTarget, executeCreate (local
-                        init + empty commit → provisionRemote)
+                        init + empty commit → provisionRemote); planProjectCreate / executeProjectCreate
+                        for projects (git init without remote or commit, or a plain mkdir)
     hosting.ts          How a new repository gets onto its host, shared by create and fork:
                         creationMethodFor (push / manual, github-cli as GitHub opt-in), provisionRemote →
                         RemoteOutcome,
@@ -85,7 +91,7 @@ src/
 
 ## Data flow
 
-1. `scan.findRepoDirs` walks the root (skipping hidden dirs and `node_modules`, stopping at repos) → repo dirs + offloaded dirs.
+1. `scan.findRepoDirs` walks the root (skipping hidden dirs and `node_modules`, stopping at repos) → repo dirs + offloaded dirs. While projects are on, `scan.findProjectDirs` lists the projects folder's direct subfolders → git projects + plain folders (see the projects invariant).
 2. `inspect.inspectRepo` runs `git remote -v`, `status --porcelain=v2 --branch`, `stash list`, `log -1` in parallel (concurrency 8 across repos) → `Repo`. Failures produce an entry with `error` set — never a dropped repo. It then calls `fork.inspectFork`, which returns early unless the repo carries the configured upstream remote (`config.upstreamRemoteName`, pointing somewhere other than origin); only then does it pay for resolving an upstream ref (`rev-parse` over branch/HEAD/main/master) and `rev-list --left-right --count HEAD...<ref>`. Both steps are best effort — a never-fetched upstream still yields a `ForkInfo`, just without `ref`/`ahead`/`behind`. `headMovedAt` is the mtime of `.git/logs/HEAD` (no git call; absent when `.git` is a file), which "Last Activity" combines with `lastCommitAt`.
 3. `inspect.buildIndex` assembles entries, sorts by relative path, marks duplicates (same normalized origin), and attaches sizes (`du -sk`, batched, reused from the previous index on fast refreshes).
 4. `cache.ts` persists the `RepoIndex` as JSON in the Raycast `Cache`, keyed `index:v<CACHE_VERSION>:<root>`. **Bump `CACHE_VERSION` whenever `RepoIndex`/`RepoEntry` shapes change.**
@@ -96,7 +102,8 @@ src/
 - **Cache writes are serialized and merged against the freshest cached index** (`cache.patchFreshIndex`): every mutation (reconcile / refreshEntries / rebuild) patches what is currently in the cache, not the caller's snapshot — otherwise a slow bulk operation and a per-repo action would clobber each other. Route any new index mutation through it.
 - **Untrusted strings never reach git argv unchecked**: `parseRemoteUrl` rejects leading-dash inputs, `readOffloadFile` validates origin/remotes from placeholder files, clone URLs are passed behind `--`, and remote names must match `^[A-Za-z0-9][\w.-]*$`. Fork and create targets follow the same rule: `targets.planTarget` (behind `planFork` and `planCreate`, whose `repoPath` also becomes the `gh repo create` argument) checks every path segment on its own via `config.isSafePathSegments`, because `coerceCloneUrl` only rejects a leading `-` on the whole string and `owner/-x` would otherwise reach git argv as a flag. Preference values that end up in argv (upstream remote name, fork namespaces) are validated with `config.HOST_TOKEN` — same regex, same reason. Keep these guards when adding git calls.
 - **Remote comparison is protocol-agnostic and alias-aware**: `normalizeRemoteUrl` maps the host into canonical alias space (`config.getHostRules`, preference `hostAliases`, `alias=realhost` pairs), lowercases, and strips `.git`; only canonical host+path identity matters. Expected origin for `host/owner/repo` is derived in `remotes.expectedOriginFor`; the first segment may be a dotted hostname or a configured alias (anything else → `unstructured`). Hosts listed in the `hostOnlyHosts` preference (alias or real form) are compared by host identity only — `expectedOriginFor` returns `undefined` for them (no Fix Origin offered) and `checkRemotes` reports `ok`/`mismatch` from the origin host alone (Overleaf-style opaque repo paths).
-- **`RemoteCheck.state`** drives all "deviation" UI: `ok | mismatch | no-origin | no-remotes | unstructured | unknown`. Fixes offered: set origin to expected (preserving the current origin's protocol), or relocate the folder to match origin.
+- **`RemoteCheck.state`** drives all "deviation" UI: `ok | mismatch | no-origin | no-remotes | unstructured | project | unknown`. Fixes offered: set origin to expected (preserving the current origin's protocol), or relocate the folder to match origin. `filters.isExpectedRemoteState` (`ok` or `project`) is the "nothing to fix" test — use it rather than comparing against `ok`.
+- **Projects are opt-in, flat, and live beside the repos**: the "Show projects next to repositories" checkbox (`enableProjects`, no title on purpose — a checkbox title reads as a heading over the preferences below it — off by default) turns on `projectsRoot` (`~/projects` by default; ignored when it equals the repos root). With it off, nothing is scanned or shown — the index is identical to before. Every visible subfolder of the projects folder is one project (no nesting, no depth limit, a missing folder holds none) and carries `project: true`; `scan.isProjectPath` (parent folder === `projectsRoot`) is the one test, used by `inspect.baseFields` and `inspectPath`. A project's `relativePath` is just its name and its `group` is `inspect.PROJECTS_GROUP` ("Projects") — code that joins `relativePath` onto the root must skip projects (`placementProblem`, export). With `.git` it is a `Repo` with `RemoteCheck.state` `project` (`remotes.checkProjectRemotes`: reported, never judged — no attention reason, no Fix Origin; with an origin "Relocate Folder to Match Origin" moves it into the repos root); without, a `PlainFolder` (`kind: "folder"`, `modifiedAt` = newest mtime of its direct children, the folder's own mtime only when empty, because Finder's `.DS_Store` writes bump it). Projects have no host or owner (`filters.hostOf`/`ownerOf` return `""`), so they stay out of host/owner filters, `knownNamespaces`, and `primaryHost`; they are also left out of bulk syncs, Fork, Offload, and the export. The projects folder may sit inside the root (`findRepoDirs` skips it, `placementProblem` refuses repos inside it, `pruneEmptyParents` keeps it) or above it (the folder leading to the root is no project). The list renders projects as their own first section (purple icon, “project” tag, `List.Item` id = `fullPath`, since a project's name can equal a top-level folder); the "Repositories"/"Projects" filters and the create form's "Type" field only appear while projects are on.
 - **Offload safety**: `offload.findUnsyncedState` fetches origin first, then blocks on uncommitted/untracked changes, stashes, and any branch that is ahead, upstream-less, or tracking a gone upstream. The working copy is renamed aside, the placeholder (`reponizer-offloaded.json`, schema `reponizer/offloaded`, includes origin + all remotes + branch + size) is written, then the copy is trashed; failures roll back. Restore refuses non-empty folders and re-creates the placeholder if the clone fails.
 - **Pull is always `--ff-only`** and skips dirty/detached/conflicted/upstream-less repos (`ops.pullRepo`). Never introduce merging pulls.
 - **"Publish Branch" is the one-branch push**: `ops.publishBranch` runs `push --set-upstream origin HEAD` and is offered only while `ops.hasUnpublishedBranch` holds (origin present, branch attached, has commits, no upstream). Unlike the fork's "Push to Origin" it never carries other branches or tags.
@@ -109,7 +116,7 @@ src/
 - **No silent error swallowing**: git failures surface as `GitError` (its message carries the last `fatal:`/`error:` stderr line — clone prints progress to stderr first), toasts include a "Copy Error/Failures" action (`util.errorDetails` copies the full stderr), broken repos render with a red icon + tooltip.
 - **Raycast env quirk**: preferences are the runtime configuration surface (Raycast has no env vars); `git.ts` repairs `PATH` and `SSH_AUTH_SOCK` because Raycast doesn't run a login shell. Raycast's `PATH` lacks `/bin`, where macOS keeps `sh`: git itself uses an absolute `/bin/sh`, but git-lfs looks `sh` up via `PATH` for its local-path transfer and reports the miss as `failed to find custom transfer command "git-lfs"`, so keep `/bin` in the repaired `PATH`. `gh` (Homebrew: `/opt/homebrew/bin` or `/usr/local/bin`) is only found through the same repaired `PATH`, so it runs via `git.run`.
 - Export schema is `reponizer/repos` v1: `{ path, origin?, remotes?, offloaded? }` per entry. Import never deletes; it clones missing repos (concurrency 2) or writes offload placeholders. Local-only repos are only reported.
-- All user-visible paths are POSIX-relative to the root (`github.com/owner/repo`); `group` (dirname) is the list section title.
+- All user-visible paths are POSIX-relative to the root (`github.com/owner/repo`); `group` (dirname) is the list section title. Projects are the exception: their `relativePath` is their name, `group` is "Projects", and the detail panel shows their `~`-shortened full path (`util.tildify`).
 
 ## Extension points
 
@@ -117,7 +124,7 @@ src/
 - **New sort order**: add a value to `SortOrder` + `SORT_ORDERS` and a branch in `sortEntries` (`lib/sorting.ts`); the "Sort Order" section of the search-bar dropdown and the "Sort by" submenu (`⌥⌘S`) list it automatically; the order is persisted in the `Cache` under `sort-order`. Every order but `path` renders one flat section with the group as item subtitle.
 - **New per-repo action**: add to the matching section component in `RepoActions.tsx`; use `withToast` + `ctl.reconcile(fullPath)` after mutating.
 - **New bulk operation**: implement an `(repo) => Promise<OpResult>` in `ops.ts` and reuse `runBulkCommand` / `runOnRepos`. Inside the action panel the helper is the module-level `bulkAction(ctl, title, op, select?)` in `RepoActions.tsx`; the optional selector narrows the run to a subset of the healthy repos ("Sync All Forks from Upstream" passes `(repo) => !!repo.fork`).
-- **New entry state on disk**: extend `scan.ts` detection, add a `kind` to `RepoEntry`, bump `CACHE_VERSION`.
+- **New entry state on disk**: extend `scan.ts` detection, add a `kind` to `RepoEntry` (today `repo | offloaded | folder`), handle it in `inspectPath`, `RepoListItem`, and `originUrlOf`, bump `CACHE_VERSION`.
 - **New creation method** (e.g. a host API with a token): add a `CreationMethod`, route hosts to it in `hosting.creationMethodFor` (an opt-in like the GitHub CLI's, so the default stays the same for every host), and handle it in `provisionRemote` the way the GitHub CLI is handled: on success, push and report a failed push as `push-failed`; on failure, return `needs-remote` with the reason. Create and fork both pick it up.
 - **New command**: add the manifest entry in `package.json` (name must match the `src/<name>.tsx?` file) plus the source file.
 

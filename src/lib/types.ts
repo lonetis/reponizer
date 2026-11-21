@@ -28,6 +28,7 @@ export type RemoteCheckState =
   | "no-origin" // remotes exist, but none is named origin
   | "no-remotes" // repo has no remotes at all (e.g. freshly created locally)
   | "unstructured" // path is not host/owner/repo, so no expected origin can be derived
+  | "project" // a project: local work in progress, so its location implies no origin
   | "unknown"; // repo could not be inspected
 
 export interface RemoteCheck {
@@ -53,7 +54,7 @@ export interface ForkInfo {
   behind?: number;
 }
 
-interface RepoEntryBase {
+export interface RepoEntryBase {
   name: string;
   /** Path relative to the repos root, POSIX separators, e.g. "github.com/lonetis/reponizer". */
   relativePath: string;
@@ -61,6 +62,11 @@ interface RepoEntryBase {
   /** Section grouping, e.g. "github.com/lonetis". */
   group: string;
   sizeBytes?: number;
+  /**
+   * Lives in the projects folder instead of under the repos root. Projects never nest, so their
+   * relativePath is just the folder name and their group is always "Projects".
+   */
+  project?: boolean;
 }
 
 export interface Repo extends RepoEntryBase {
@@ -92,7 +98,17 @@ export interface OffloadedRepo extends RepoEntryBase {
   error?: string;
 }
 
-export type RepoEntry = Repo | OffloadedRepo;
+/** A project without git: a plain folder in the projects folder. */
+export interface PlainFolder extends RepoEntryBase {
+  kind: "folder";
+  project: true;
+  /** Latest change among the folder's direct contents. */
+  modifiedAt?: string;
+  /** Set when the folder could not be read. */
+  error?: string;
+}
+
+export type RepoEntry = Repo | OffloadedRepo | PlainFolder;
 
 export interface RepoIndex {
   root: string;

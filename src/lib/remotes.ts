@@ -1,6 +1,6 @@
 import gitUrlParse from "git-url-parse";
 import { getHostRules } from "./config";
-import type { Protocol, RemoteCheck, RemoteInfo } from "./types";
+import type { Protocol, RemoteCheck, RemoteInfo, RepoEntry } from "./types";
 
 /**
  * Canonical folder-space form of a remote host: lowercased, with the configured
@@ -173,6 +173,26 @@ export function checkRemotes(relativePath: string, remotes: RemoteInfo[], protoc
     };
   }
   return { state: "ok", expectedUrl, actualUrl: origin.fetchUrl, message: "origin matches the repo location." };
+}
+
+/**
+ * A project is local work in progress: its location implies no origin, so its remotes are reported,
+ * never judged.
+ */
+export function checkProjectRemotes(remotes: RemoteInfo[]): RemoteCheck {
+  const origin = remotes.find((r) => r.name === "origin");
+  return {
+    state: "project",
+    actualUrl: origin?.fetchUrl,
+    message: origin ? `Project; origin points to ${origin.fetchUrl}.` : "Project without an origin.",
+  };
+}
+
+/** Origin URL of any entry: the live remote of a repo, the recorded one of a placeholder. */
+export function originUrlOf(entry: RepoEntry): string | undefined {
+  if (entry.kind === "repo") return entry.origin?.fetchUrl;
+  if (entry.kind === "offloaded") return entry.originUrl || undefined;
+  return undefined;
 }
 
 /**

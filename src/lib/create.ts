@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { Config } from "./config";
+import { HOST_TOKEN, type Config } from "./config";
 import { git } from "./git";
 import {
   createGitHubRepo,
@@ -107,7 +107,7 @@ async function initLocalRepo(plan: CreatePlan): Promise<void> {
   });
 }
 
-/** Undo initLocalRepo: the whole folder when it was created for this, otherwise only its .git. */
+/** Undo a failed local setup: the whole folder when it was created for this, otherwise only its .git. */
 async function discardLocalRepo(root: string, destination: string, folderIsNew: boolean): Promise<void> {
   // Best effort: the failure that triggered the rollback is the error worth reporting.
   if (folderIsNew) {
@@ -115,5 +115,48 @@ async function discardLocalRepo(root: string, destination: string, folderIsNew: 
     await pruneEmptyParents(root, destination);
   } else {
     await fs.rm(path.join(destination, ".git"), { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Projects (in the projects folder, on no host)
+// ---------------------------------------------------------------------------
+
+export interface ProjectCreateInput {
+  name: string;
+  /** With git: an empty repository without a remote. Without: a plain folder. */
+  git: boolean;
+}
+
+export interface ProjectCreatePlan {
+  name: string;
+  destination: string;
+  git: boolean;
+}
+
+/**
+ * Resolve form input into a new project, or undefined while projects are off or the name is unusable.
+ * The name takes the same guard as repository names.
+ */
+export function planProjectCreate(config: Config, input: ProjectCreateInput): ProjectCreatePlan | undefined {
+  const name = input.name.trim();
+  if (!config.projectsRoot || !HOST_TOKEN.test(name)) return undefined;
+  return { name, destination: path.join(config.projectsRoot, name), git: input.git };
+}
+
+/**
+ * Create the project folder (and the projects folder, the first time) and, with `git`, an empty
+ * repository in it — no remote and no commit, since nothing is pushed. A failed `git init` removes
+ * what it created, like a failed repository create.
+ */
+export async function executeProjectCreate(root: string, plan: ProjectCreatePlan): Promise<void> {
+  const folderIsNew = await prepareDestination(plan.destination, plan.name);
+  await fs.mkdir(plan.destination, { recursive: true });
+  if (!plan.git) return;
+  try {
+    await git(plan.destination, ["init"]);
+  } catch (error) {
+    await discardLocalRepo(root, plan.destination, folderIsNew);
+    throw error;
   }
 }

@@ -1,10 +1,11 @@
 import { Color, Icon, List } from "@raycast/api";
+import { isExpectedRemoteState } from "../lib/filters";
 import { protocolOf } from "../lib/remotes";
 import type { SortOrder } from "../lib/sorting";
 import { lastActivityOf } from "../lib/sorting";
 import { totalChanges } from "../lib/status";
-import type { ForkInfo, OffloadedRepo, RemoteCheckState, Repo, RepoEntry } from "../lib/types";
-import { formatBytes, relativeTime } from "../lib/util";
+import type { ForkInfo, OffloadedRepo, PlainFolder, RemoteCheckState, Repo, RepoEntry } from "../lib/types";
+import { formatBytes, relativeTime, tildify } from "../lib/util";
 import type { RepoIndexController } from "../hooks/useRepoIndex";
 import { RepoActions } from "./RepoActions";
 
@@ -14,6 +15,7 @@ const CHECK_COLORS: Record<RemoteCheckState, Color> = {
   "no-origin": Color.Orange,
   "no-remotes": Color.Orange,
   unstructured: Color.Yellow,
+  project: Color.Purple,
   unknown: Color.SecondaryText,
 };
 
@@ -22,7 +24,7 @@ function repoAccessories(repo: Repo): List.Item.Accessory[] {
   if (repo.error) {
     accessories.push({ icon: { source: Icon.XMarkCircle, tintColor: Color.Red }, tooltip: repo.error });
   }
-  if (!repo.error && repo.remoteCheck.state !== "ok") {
+  if (!repo.error && !isExpectedRemoteState(repo.remoteCheck.state)) {
     accessories.push({
       icon: { source: Icon.Warning, tintColor: CHECK_COLORS[repo.remoteCheck.state] },
       tooltip: repo.remoteCheck.message,
@@ -85,6 +87,33 @@ function offloadedAccessories(entry: OffloadedRepo): List.Item.Accessory[] {
   return accessories;
 }
 
+function folderAccessories(entry: PlainFolder): List.Item.Accessory[] {
+  const accessories: List.Item.Accessory[] = [];
+  if (entry.error) {
+    accessories.push({ icon: { source: Icon.XMarkCircle, tintColor: Color.Red }, tooltip: entry.error });
+  }
+  accessories.push({ text: { value: "no git", color: Color.SecondaryText }, tooltip: "Project without git" });
+  accessories.push({
+    text: entry.sizeBytes !== undefined ? formatBytes(entry.sizeBytes) : "—",
+    tooltip: "Size on disk",
+  });
+  return accessories;
+}
+
+function entryAccessories(entry: RepoEntry): List.Item.Accessory[] {
+  if (entry.kind === "offloaded") return offloadedAccessories(entry);
+  const accessories = entry.kind === "folder" ? folderAccessories(entry) : repoAccessories(entry);
+  if (!entry.project) return accessories;
+  // First in line, so the category reads at the same spot on every project.
+  const tooltip = entry.kind === "folder" ? "Project without git" : "Project with git";
+  return [{ tag: { value: "project", color: Color.Purple }, tooltip }, ...accessories];
+}
+
+/** Where an entry is, as shown in the detail panel: projects live outside the root, so they get their full path. */
+function locationText(entry: RepoEntry): string {
+  return entry.project ? tildify(entry.fullPath) : entry.relativePath;
+}
+
 function forkUpstreamText(fork: ForkInfo): string {
   if (!fork.ref) return "not fetched yet";
   if (fork.ahead === undefined || fork.behind === undefined) return fork.ref;
@@ -114,16 +143,40 @@ function RepoDetail({ entry }: { entry: RepoEntry }) {
       />
     );
   }
+  if (entry.kind === "folder") {
+    return (
+      <List.Item.Detail
+        metadata={
+          <Meta>
+            <Meta.TagList title="Category">
+              <Meta.TagList.Item text="Project" color={Color.Purple} />
+            </Meta.TagList>
+            <Meta.Label title="Path" text={locationText(entry)} />
+            <Meta.Label title="Git" text="none" />
+            <Meta.Label title="Size" text={entry.sizeBytes !== undefined ? formatBytes(entry.sizeBytes) : "—"} />
+            {entry.modifiedAt && <Meta.Label title="Modified" text={relativeTime(entry.modifiedAt)} />}
+            {entry.error && <Meta.Label title="Error" text={entry.error} />}
+          </Meta>
+        }
+      />
+    );
+  }
   const status = entry.status;
   const check = entry.remoteCheck;
   return (
     <List.Item.Detail
       metadata={
         <Meta>
-          <Meta.TagList title="Origin Check">
-            <Meta.TagList.Item text={check.state} color={CHECK_COLORS[check.state]} />
-          </Meta.TagList>
-          <Meta.Label title="Path" text={entry.relativePath} />
+          {entry.project ? (
+            <Meta.TagList title="Category">
+              <Meta.TagList.Item text="Project" color={Color.Purple} />
+            </Meta.TagList>
+          ) : (
+            <Meta.TagList title="Origin Check">
+              <Meta.TagList.Item text={check.state} color={CHECK_COLORS[check.state]} />
+            </Meta.TagList>
+          )}
+          <Meta.Label title="Path" text={locationText(entry)} />
           {status && (
             <>
               <Meta.Label title="Branch" text={status.detached ? "detached HEAD" : status.branch} />
@@ -181,7 +234,12 @@ function activityAccessory(entry: RepoEntry): List.Item.Accessory {
   return {
     icon: Icon.Clock,
     text: activity ? relativeTime(activity) : "—",
-    tooltip: entry.kind === "offloaded" ? "Offloaded" : "Last activity (commit, checkout, pull, …)",
+    tooltip:
+      entry.kind === "offloaded"
+        ? "Offloaded"
+        : entry.kind === "folder"
+          ? "Last change inside the folder"
+          : "Last activity (commit, checkout, pull, …)",
   };
 }
 
@@ -194,21 +252,24 @@ export function RepoListItem(props: {
   setSortOrder: (order: SortOrder) => void;
 }) {
   const { entry, ctl, showDetail, sortOrder } = props;
-  const accessories = entry.kind === "repo" ? repoAccessories(entry) : offloadedAccessories(entry);
+  const accessories = entryAccessories(entry);
   const icon =
     entry.kind === "offloaded"
       ? { source: Icon.Cloud, tintColor: Color.Blue }
       : entry.error
         ? { source: Icon.Folder, tintColor: Color.Red }
-        : Icon.Folder;
+        : entry.project
+          ? { source: Icon.Folder, tintColor: Color.Purple }
+          : Icon.Folder;
   return (
     <List.Item
-      id={entry.relativePath}
+      // A project's relativePath is only its name, which a folder directly under the root could share.
+      id={entry.fullPath}
       icon={icon}
       title={entry.name}
       // A flat order drops the host/owner sections, so the group moves next to the name.
       subtitle={sortOrder === "path" ? undefined : entry.group}
-      keywords={entry.relativePath.split("/")}
+      keywords={entry.project ? [entry.name, "project"] : entry.relativePath.split("/")}
       accessories={
         showDetail ? undefined : sortOrder === "activity" ? [activityAccessory(entry), ...accessories] : accessories
       }

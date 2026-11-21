@@ -10,6 +10,10 @@
 type ExtensionPreferences = {
   /** Repositories Root - Folder containing all repositories, organized as host/owner/repo (git-get layout). */
   "reposRoot": string,
+  /** undefined - Projects are work in progress that lives on no host: every folder in the projects folder is one project, either a git repository without a remote or a plain folder without git. They show up in Search Repositories with a “project” tag, and Create Repository can make new ones. */
+  "enableProjects": boolean,
+  /** Projects Folder - Folder whose subfolders are your projects, one project per folder. Only used while “Show projects next to repositories” is ticked. */
+  "projectsRoot": string,
   /** Default Protocol - Protocol used when cloning bare paths (e.g. github.com/owner/repo) and when suggesting origin URLs. */
   "defaultProtocol": "ssh" | "https",
   /** Max Scan Depth - How many folder levels below the root to search for repositories. 3 covers host/owner/repo; increase for GitLab subgroups. */

@@ -14,6 +14,8 @@ interface Preferences {
   upstreamRemoteName?: string;
   // Named before repository creation shared it; renaming the key would drop saved values.
   defaultForkNamespaces?: string;
+  enableProjects?: boolean;
+  projectsRoot?: string;
   editorApp?: Application;
   terminalApp?: Application;
 }
@@ -27,6 +29,11 @@ export interface Config {
   upstreamRemoteName: string;
   /** Canonical (alias-space) host → default namespace below it (fork/create forms), in preference order. */
   defaultNamespaces: Map<string, string>;
+  /**
+   * Absolute folder whose direct subfolders are projects (local git repositories or plain folders).
+   * Undefined while projects are switched off — they are opt-in.
+   */
+  projectsRoot?: string;
   editorApp?: Application;
   terminalApp?: Application;
 }
@@ -137,6 +144,7 @@ export function getConfig(): Config {
   const maxDepth = Number.parseInt(prefs.scanDepth ?? "4", 10) || 4;
   const networkConcurrency = Number.parseInt(prefs.networkConcurrency ?? "4", 10) || 4;
   const upstreamName = prefs.upstreamRemoteName?.trim() ?? "";
+  const projectsRoot = path.resolve(expandTilde(prefs.projectsRoot?.trim() || "~/projects"));
   return {
     root,
     maxDepth,
@@ -144,6 +152,8 @@ export function getConfig(): Config {
     defaultProtocol: prefs.defaultProtocol === "https" ? "https" : "ssh",
     upstreamRemoteName: HOST_TOKEN.test(upstreamName) ? upstreamName : DEFAULT_UPSTREAM_REMOTE,
     defaultNamespaces: parseDefaultNamespaces(prefs.defaultForkNamespaces, getHostRules()),
+    // The repos root as projects folder would list every host folder as a project.
+    projectsRoot: prefs.enableProjects && projectsRoot !== root ? projectsRoot : undefined,
     editorApp: prefs.editorApp,
     terminalApp: prefs.terminalApp,
   };

@@ -1,3 +1,4 @@
+import os from "node:os";
 import { GitError } from "./git";
 
 /** Run `fn` over all items with at most `limit` concurrent executions, preserving order. */
@@ -67,6 +68,12 @@ export function errorDetails(error: unknown): string {
  */
 export function describeTransition(from: string, to: string): string {
   return `${from}\n↓\n${to}`;
+}
+
+/** An absolute path with the home folder shortened to "~", for display. */
+export function tildify(fullPath: string): string {
+  const home = os.homedir();
+  return fullPath === home || fullPath.startsWith(home + "/") ? `~${fullPath.slice(home.length)}` : fullPath;
 }
 
 export function pluralize(count: number, singular: string, plural = `${singular}s`): string {

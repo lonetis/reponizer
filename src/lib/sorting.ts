@@ -16,10 +16,12 @@ export function isSortOrder(value: unknown): value is SortOrder {
 
 /**
  * Most recent sign of work on an entry: the later of the last commit and the last HEAD movement
- * (commit, checkout, pull, …); for offloaded entries, when the local copy was removed.
+ * (commit, checkout, pull, …); for offloaded entries, when the local copy was removed; for plain
+ * folders, the latest change among their direct contents.
  */
 export function lastActivityOf(entry: RepoEntry): string | undefined {
   if (entry.kind === "offloaded") return entry.offloadedAt;
+  if (entry.kind === "folder") return entry.modifiedAt;
   const times = [entry.lastCommitAt, entry.headMovedAt].filter((time): time is string => !!time);
   return times.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 }

@@ -18,21 +18,30 @@ export interface ExportFile {
 
 const SNAPSHOT_KEY = "reponizer.snapshot";
 
+/**
+ * Projects stay out: they are local work with nothing to clone them from, and their paths are not
+ * relative to the root, so an import would put them in the wrong place.
+ */
 export function buildExport(index: RepoIndex): ExportFile {
-  const repos: ExportedRepo[] = index.entries.map((entry) => {
+  const repos: ExportedRepo[] = index.entries.flatMap((entry): ExportedRepo[] => {
+    if (entry.project) return [];
     if (entry.kind === "offloaded") {
-      return {
-        path: entry.relativePath,
-        origin: entry.originUrl || undefined,
-        remotes: entry.remotes.length > 1 ? entry.remotes : undefined,
-        offloaded: true,
-      };
+      return [
+        {
+          path: entry.relativePath,
+          origin: entry.originUrl || undefined,
+          remotes: entry.remotes.length > 1 ? entry.remotes : undefined,
+          offloaded: true,
+        },
+      ];
     }
-    return {
-      path: entry.relativePath,
-      origin: entry.origin?.fetchUrl,
-      remotes: entry.remotes.length > 1 ? entry.remotes : undefined,
-    };
+    return [
+      {
+        path: entry.relativePath,
+        origin: entry.origin?.fetchUrl,
+        remotes: entry.remotes.length > 1 ? entry.remotes : undefined,
+      },
+    ];
   });
   return {
     schema: "reponizer/repos",
@@ -69,7 +78,7 @@ export interface ImportPlan {
   unresolvable: ExportedRepo[];
   /** Count of entries already present locally. */
   present: number;
-  /** Local repos not contained in the export (informational only — never deleted). */
+  /** Local repos not contained in the export (informational only — never deleted; projects are no repos). */
   localOnly: string[];
 }
 
@@ -81,7 +90,10 @@ export function planImport(file: ExportFile, index: RepoIndex): ImportPlan {
     missing: absent.filter((r) => r.origin),
     unresolvable: absent.filter((r) => !r.origin),
     present: file.repos.length - absent.length,
-    localOnly: index.entries.map((e) => e.relativePath).filter((p) => !importedPaths.has(p)),
+    localOnly: index.entries
+      .filter((e) => !e.project)
+      .map((e) => e.relativePath)
+      .filter((p) => !importedPaths.has(p)),
   };
 }
 

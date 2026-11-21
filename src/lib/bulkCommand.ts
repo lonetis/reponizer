@@ -7,7 +7,10 @@ import { errorMessage } from "./util";
 
 type Summary = ReturnType<typeof summarizeResults>;
 
-/** Runs `op` on every healthy repo of the cached index (scanning first without one), then refreshes their entries. */
+/**
+ * Runs `op` on every healthy repo of the cached index (scanning first without one), then refreshes their
+ * entries. Projects are local work, so bulk syncs leave them out.
+ */
 async function runOnAllRepos(
   op: (repo: Repo) => Promise<OpResult>,
   onProgress: (message: string) => void,
@@ -18,7 +21,7 @@ async function runOnAllRepos(
     onProgress("Scanning repositories…");
     index = await rebuildIndex(config.root, config.maxDepth, config.defaultProtocol);
   }
-  const repos = index.entries.filter((e): e is Repo => e.kind === "repo" && !e.error);
+  const repos = index.entries.filter((e): e is Repo => e.kind === "repo" && !e.error && !e.project);
   const results = await runOnRepos(repos, op, config.networkConcurrency, (done, total) => {
     onProgress(`${done}/${total}`);
   });

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getConfig } from "./config";
 import { git } from "./git";
 import { OFFLOAD_FILE } from "./scan";
 import { isClean } from "./status";
@@ -141,11 +142,16 @@ export async function cloneRepo(plan: ClonePlan): Promise<void> {
   await git(path.dirname(plan.destination), ["clone", "--", plan.url, plan.destination], { timeoutMs: 15 * 60_000 });
 }
 
-/** Remove now-empty parent directories between `from` (exclusive) and `root` (exclusive). */
+/**
+ * Remove now-empty parent directories between `from` (exclusive) and `root` (exclusive). The projects
+ * folder stays even when empty, should it sit inside the root: it is where new projects go.
+ */
 export async function pruneEmptyParents(root: string, from: string): Promise<void> {
   let dir = path.dirname(from);
   const resolvedRoot = path.resolve(root);
+  const { projectsRoot } = getConfig();
   while (path.resolve(dir) !== resolvedRoot && path.resolve(dir).startsWith(resolvedRoot + path.sep)) {
+    if (path.resolve(dir) === projectsRoot) return;
     try {
       const names = (await fs.readdir(dir)).filter((n) => n !== ".DS_Store");
       if (names.length > 0) return;
