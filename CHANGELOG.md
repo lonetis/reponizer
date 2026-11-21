@@ -1,5 +1,13 @@
 # Reponizer Changelog
 
+## [Projects] - {PR_MERGE_DATE}
+
+- Projects: work in progress that lives on no host, in a projects folder next to your repositories (`~/projects` by default). Every folder in it is one project — a git repository without a remote, or a plain folder without git. Off by default: tick "Show projects next to repositories" in the preferences to turn them on
+- Projects show up in Search Repositories with a purple icon and a “project” tag, in a section of their own at the top; the new "Repositories" and "Projects" filters show one or the other
+- Projects are never flagged for their origin, are left out of Fetch All / Pull All and of the export, and stay out of the host and owner filters and of the host and namespace suggestions
+- Create Repository gets a "Type" field while projects are on: a repository as before, a project with git (an empty git repository without a remote), or a project without git
+- Initialize Git Repository adds git to a project without it; once a project has an origin, Relocate Folder to Match Origin moves it among your repositories
+
 ## [Rex] - {PR_MERGE_DATE}
 
 - Open in Terminal (`⌘T`) opens the repository in Rex as a new session named after the repository; macOS asks once to let Raycast control Rex

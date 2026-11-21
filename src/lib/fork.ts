@@ -15,7 +15,7 @@ import {
   type RemoteOutcome,
 } from "./hosting";
 import { assertRelocationTarget, pruneEmptyParents, relocateRepo, type OpResult } from "./ops";
-import { normalizeRemoteUrl, parseRemoteUrl, relativePathForUrl } from "./remotes";
+import { normalizeRemoteUrl, originUrlOf, parseRemoteUrl, relativePathForUrl } from "./remotes";
 import { isClean } from "./status";
 import { planTarget, type TargetInput } from "./targets";
 import type { ForkInfo, RemoteInfo, Repo, RepoEntry, Visibility } from "./types";
@@ -126,7 +126,7 @@ export function upstreamCandidates(repo: Repo, entries: RepoEntry[]): string[] {
     if (entry.relativePath === repo.relativePath) continue;
     const parts = entry.relativePath.split("/");
     if (parts[0] !== host || parts[parts.length - 1] !== name) continue;
-    const url = entry.kind === "repo" ? entry.origin?.fetchUrl : entry.originUrl;
+    const url = originUrlOf(entry);
     if (!url) continue;
     const normalized = normalizeRemoteUrl(url);
     if (!normalized || normalized === originNormalized || seen.has(normalized)) continue;

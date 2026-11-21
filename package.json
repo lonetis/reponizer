@@ -104,6 +104,22 @@
       "description": "Folder containing all repositories, organized as host/owner/repo (git-get layout)."
     },
     {
+      "name": "enableProjects",
+      "type": "checkbox",
+      "required": false,
+      "default": false,
+      "label": "Show projects next to repositories",
+      "description": "Projects are work in progress that lives on no host: every folder in the projects folder is one project, either a git repository without a remote or a plain folder without git. They show up in Search Repositories with a “project” tag, and Create Repository can make new ones."
+    },
+    {
+      "name": "projectsRoot",
+      "type": "directory",
+      "required": false,
+      "default": "~/projects",
+      "title": "Projects Folder",
+      "description": "Folder whose subfolders are your projects, one project per folder. Only used while “Show projects next to repositories” is ticked."
+    },
+    {
       "name": "defaultProtocol",
       "type": "dropdown",
       "required": false,

@@ -38,6 +38,7 @@ import {
   convertProtocol,
   expectedOriginFor,
   hostWebUrl,
+  originUrlOf,
   protocolOf,
   relativePathForUrl,
   webUrlFor,
@@ -46,7 +47,7 @@ import type { SortOrder } from "../lib/sorting";
 import { SORT_ORDERS } from "../lib/sorting";
 import { openInTerminal } from "../lib/terminal";
 import type { OffloadedRepo, Protocol, Repo, RepoEntry } from "../lib/types";
-import { describeTransition, errorDetails, errorMessage, formatBytes } from "../lib/util";
+import { describeTransition, errorDetails, errorMessage, formatBytes, tildify } from "../lib/util";
 import { CreateRepoForm } from "./CreateRepoForm";
 import { ForkView } from "./ForkView";
 import { RemoteForm, RemotesView } from "./RemotesView";
@@ -90,11 +91,13 @@ async function withToast(title: string, work: (toast: Toast) => Promise<string |
 
 function OpenActions({ entry }: { entry: RepoEntry }) {
   const config = getConfig();
-  const originUrl = entry.kind === "repo" ? entry.origin?.fetchUrl : entry.originUrl;
+  const originUrl = originUrlOf(entry);
   const webUrl = originUrl ? webUrlFor(originUrl) : undefined;
+  // Only a placeholder has nothing to open in an editor or terminal.
+  const hasContents = entry.kind !== "offloaded";
   return (
     <ActionPanel.Section title="Open">
-      {entry.kind === "repo" && (
+      {hasContents && (
         <Action.Open
           title="Open in Editor"
           icon={Icon.Code}
@@ -106,9 +109,9 @@ function OpenActions({ entry }: { entry: RepoEntry }) {
       {/* Raycast shows ↵/⌘↵ on the first two actions implicitly, Tinycast neither label nor ⌘↵ */}
       <Action.ShowInFinder
         path={entry.fullPath}
-        shortcut={entry.kind === "repo" ? { modifiers: ["cmd"], key: "return" } : undefined}
+        shortcut={hasContents ? { modifiers: ["cmd"], key: "return" } : undefined}
       />
-      {entry.kind === "repo" && (
+      {hasContents && (
         <Action
           title="Open in Terminal"
           icon={Icon.Terminal}
@@ -139,7 +142,7 @@ function OpenActions({ entry }: { entry: RepoEntry }) {
 }
 
 function CopyActions({ entry, showDetail, setShowDetail, sortOrder, setSortOrder }: ActionContext) {
-  const originUrl = entry.kind === "repo" ? entry.origin?.fetchUrl : entry.originUrl;
+  const originUrl = originUrlOf(entry);
   return (
     <ActionPanel.Section title="Info">
       <Action
@@ -170,7 +173,7 @@ function CopyActions({ entry, showDetail, setShowDetail, sortOrder, setSortOrder
   );
 }
 
-/** Run `op` across every healthy repo the selector keeps, with a progress toast and one refresh. */
+/** Run `op` across every healthy repo the selector keeps (projects are local work, never synced), with a progress toast and one refresh. */
 function bulkAction(
   ctl: RepoIndexController,
   title: string,
@@ -180,7 +183,7 @@ function bulkAction(
   return () =>
     withToast(title, async (toast) => {
       const repos = (ctl.index?.entries ?? []).filter(
-        (entry): entry is Repo => entry.kind === "repo" && !entry.error && select(entry),
+        (entry): entry is Repo => entry.kind === "repo" && !entry.error && !entry.project && select(entry),
       );
       if (repos.length === 0) return "Nothing to do";
       const results = await runOnRepos(repos, op, getConfig().networkConcurrency, (done, total) => {
@@ -198,8 +201,26 @@ function bulkAction(
     });
 }
 
+function FolderActions({ entry, ctl }: ActionContext) {
+  if (entry.kind !== "folder" || entry.error) return null;
+  const initialize = () =>
+    withToast(`Initializing ${entry.name}…`, async () => {
+      // git init only adds .git: the folder's files stay as they are, untracked.
+      await git(entry.fullPath, ["init"]);
+      await ctl.reconcile(entry.fullPath);
+      return "Git repository initialized";
+    });
+  return (
+    <ActionPanel.Section title="Git">
+      <Action title="Initialize Git Repository" icon={Icon.Plus} onAction={initialize} />
+    </ActionPanel.Section>
+  );
+}
+
 function SyncActions({ entry, ctl }: ActionContext) {
   if (entry.kind !== "repo" || entry.error) return null;
+  // A project without remotes has nothing to sync with.
+  if (entry.project && entry.remotes.length === 0) return null;
   const repo = entry;
 
   const fetchOne = () =>
@@ -260,7 +281,7 @@ function SyncActions({ entry, ctl }: ActionContext) {
 }
 
 function ForkActions({ entry, ctl }: ActionContext) {
-  if (entry.kind !== "repo" || entry.error) return null;
+  if (entry.kind !== "repo" || entry.error || entry.project) return null;
   const repo = entry;
   const config = getConfig();
   const fork = repo.fork;
@@ -351,7 +372,12 @@ function RemoteActions({ entry, ctl }: ActionContext) {
 
   // When fixing a wrong origin, keep the protocol the user already had on it.
   const currentProtocol: Protocol = repo.origin && protocolOf(repo.origin.fetchUrl) === "https" ? "https" : "ssh";
-  const fixUrl = expectedOriginFor(repo.relativePath, repo.origin ? currentProtocol : config.defaultProtocol);
+  // A project's location implies no origin, even when its name happens to read like a host.
+  const fixUrl = repo.project
+    ? undefined
+    : expectedOriginFor(repo.relativePath, repo.origin ? currentProtocol : config.defaultProtocol);
+  // A project with an origin is ready to move among the repositories, just like a misplaced repo.
+  const canRelocate = (check.state === "mismatch" || check.state === "project") && !!repo.origin;
 
   const fixOrigin = async () => {
     if (!fixUrl) return;
@@ -375,7 +401,7 @@ function RemoteActions({ entry, ctl }: ActionContext) {
     if (!targetRel) return;
     const confirmed = await confirmAlert({
       title: "Move Folder to Match Origin",
-      message: describeTransition(repo.relativePath, targetRel),
+      message: describeTransition(repo.project ? tildify(repo.fullPath) : repo.relativePath, targetRel),
       primaryAction: { title: "Move Folder" },
     });
     if (!confirmed) return;
@@ -416,7 +442,7 @@ function RemoteActions({ entry, ctl }: ActionContext) {
           onAction={fixOrigin}
         />
       )}
-      {check.state === "mismatch" && repo.origin && (
+      {canRelocate && (
         <Action
           title="Relocate Folder to Match Origin"
           icon={Icon.ArrowRight}
@@ -476,10 +502,16 @@ function StorageActions({ entry, ctl }: ActionContext) {
   const moveToTrash = async () => {
     const isPlaceholder = entry.kind === "offloaded";
     const confirmed = await confirmAlert({
-      title: isPlaceholder ? "Delete Offloaded Placeholder" : "Move Repository to Trash",
+      title: isPlaceholder
+        ? "Delete Offloaded Placeholder"
+        : entry.project
+          ? "Move Project to Trash"
+          : "Move Repository to Trash",
       message: isPlaceholder
         ? `The placeholder for ${entry.relativePath} will be deleted. The remote repository is not touched.`
-        : `${entry.relativePath} will be moved to the Trash, including any uncommitted or unpushed work.`,
+        : entry.project
+          ? `${entry.name} will be moved to the Trash with everything in it.`
+          : `${entry.relativePath} will be moved to the Trash, including any uncommitted or unpushed work.`,
       primaryAction: { title: "Move to Trash", style: Alert.ActionStyle.Destructive },
     });
     if (!confirmed) return;
@@ -493,7 +525,7 @@ function StorageActions({ entry, ctl }: ActionContext) {
 
   return (
     <ActionPanel.Section title="Storage">
-      {entry.kind === "repo" && !entry.error && entry.origin && (
+      {entry.kind === "repo" && !entry.error && !entry.project && entry.origin && (
         <Action
           title="Offload Local Copy"
           icon={Icon.Cloud}
@@ -531,7 +563,8 @@ function IndexActions({ entry, ctl }: ActionContext) {
         target={
           <CreateRepoForm
             entries={ctl.index?.entries ?? []}
-            sourceHost={hostOf(entry)}
+            sourceHost={hostOf(entry) || undefined}
+            startAsProject={entry.project}
             navigationTitle="Create Repository"
             onCreated={async (fullPath) => {
               await ctl.reconcile(fullPath);
@@ -572,6 +605,7 @@ export function RepoActions(props: ActionContext) {
     <ActionPanel title={props.entry.relativePath}>
       <OpenActions entry={props.entry} />
       <CopyActions {...props} />
+      <FolderActions {...props} />
       <SyncActions {...props} />
       <RemoteActions {...props} />
       <ForkActions {...props} />

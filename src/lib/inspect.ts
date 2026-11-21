@@ -3,11 +3,20 @@ import path from "node:path";
 import { getConfig } from "./config";
 import { inspectFork } from "./fork";
 import { git } from "./git";
-import { checkRemotes, normalizeRemoteUrl } from "./remotes";
-import { findRepoDirs, OFFLOAD_FILE } from "./scan";
+import { checkProjectRemotes, checkRemotes, normalizeRemoteUrl } from "./remotes";
+import { findProjectDirs, findRepoDirs, isProjectPath, OFFLOAD_FILE } from "./scan";
 import { directorySizes } from "./sizes";
 import { parseStatus } from "./status";
-import type { OffloadedRepo, Protocol, RemoteInfo, Repo, RepoEntry, RepoIndex } from "./types";
+import type {
+  OffloadedRepo,
+  PlainFolder,
+  Protocol,
+  RemoteInfo,
+  Repo,
+  RepoEntry,
+  RepoEntryBase,
+  RepoIndex,
+} from "./types";
 import { errorMessage, mapConcurrent } from "./util";
 import { readOffloadFile } from "./offload";
 
@@ -15,14 +24,16 @@ function toPosix(p: string): string {
   return p.split(path.sep).join("/");
 }
 
-function baseFields(root: string, fullPath: string) {
+/** Section title and group of every project. */
+export const PROJECTS_GROUP = "Projects";
+
+function baseFields(root: string, fullPath: string): Omit<RepoEntryBase, "sizeBytes"> {
+  const name = path.basename(fullPath);
+  if (isProjectPath(getConfig().projectsRoot, fullPath)) {
+    return { name, relativePath: name, fullPath, group: PROJECTS_GROUP, project: true };
+  }
   const relativePath = toPosix(path.relative(root, fullPath));
-  return {
-    name: path.basename(fullPath),
-    relativePath,
-    fullPath,
-    group: toPosix(path.dirname(relativePath)),
-  };
+  return { name, relativePath, fullPath, group: toPosix(path.dirname(relativePath)) };
 }
 
 export function parseRemoteLines(output: string): RemoteInfo[] {
@@ -83,7 +94,7 @@ export async function inspectRepo(root: string, fullPath: string, protocol: Prot
       remotes,
       origin,
       status,
-      remoteCheck: checkRemotes(base.relativePath, remotes, protocol),
+      remoteCheck: base.project ? checkProjectRemotes(remotes) : checkRemotes(base.relativePath, remotes, protocol),
       fork,
       lastCommitAt: lastCommitAt || undefined,
       headMovedAt,
@@ -120,6 +131,37 @@ export async function inspectOffloaded(root: string, fullPath: string): Promise<
       remotes: [],
       error: `Invalid ${OFFLOAD_FILE}: ${errorMessage(error)}`,
     };
+  }
+}
+
+/**
+ * Most recent change directly inside a folder: the newest mtime among its direct children, or the
+ * folder's own without any. Edits deeper down only show when they replace a file (atomic saves touch
+ * the enclosing folder); walking the whole tree would make every scan as slow as du. The folder's own
+ * mtime is left out otherwise, since Finder rewriting .DS_Store would bump it on every visit.
+ */
+async function latestModification(fullPath: string): Promise<string | undefined> {
+  const names = (await fs.readdir(fullPath)).filter((name) => name !== ".DS_Store");
+  const paths = names.length > 0 ? names.map((name) => path.join(fullPath, name)) : [fullPath];
+  // A child removed between readdir and lstat has no time to contribute; any other failure counts.
+  const stats = await Promise.all(
+    paths.map((p) =>
+      fs.lstat(p).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      }),
+    ),
+  );
+  const newest = Math.max(...stats.map((stat) => stat?.mtimeMs ?? 0));
+  return newest > 0 ? new Date(newest).toISOString() : undefined;
+}
+
+export async function inspectPlainFolder(root: string, fullPath: string): Promise<PlainFolder> {
+  const base = baseFields(root, fullPath);
+  try {
+    return { kind: "folder", ...base, project: true, modifiedAt: await latestModification(fullPath) };
+  } catch (error) {
+    return { kind: "folder", ...base, project: true, error: `Folder could not be read: ${errorMessage(error)}` };
   }
 }
 
@@ -162,12 +204,14 @@ export async function buildIndex(
     throw new Error(`Repositories root not found: ${root}. Set it in the extension preferences.`);
   }
 
-  const found = await findRepoDirs(root, maxDepth);
-  const total = found.repos.length + found.offloaded.length;
+  const { projectsRoot } = getConfig();
+  const found = await findRepoDirs(root, maxDepth, projectsRoot);
+  const projects = projectsRoot ? await findProjectDirs(projectsRoot, root) : { repos: [], folders: [] };
+  const total = found.repos.length + found.offloaded.length + projects.repos.length + projects.folders.length;
   let done = 0;
   const tick = () => options.onProgress?.(++done, total);
 
-  const repos = await mapConcurrent(found.repos, 8, async (p) => {
+  const repos = await mapConcurrent([...found.repos, ...projects.repos], 8, async (p) => {
     const repo = await inspectRepo(root, p, protocol);
     tick();
     return repo;
@@ -178,7 +222,15 @@ export async function buildIndex(
     return entry;
   });
 
-  const entries: RepoEntry[] = [...repos, ...offloaded].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  const folders = await mapConcurrent(projects.folders, 8, async (p) => {
+    const entry = await inspectPlainFolder(root, p);
+    tick();
+    return entry;
+  });
+
+  const entries: RepoEntry[] = [...repos, ...offloaded, ...folders].sort((a, b) =>
+    a.relativePath.localeCompare(b.relativePath),
+  );
   markDuplicates(entries);
 
   if (options.previousSizes) {
@@ -192,8 +244,8 @@ export async function buildIndex(
 }
 
 /**
- * Re-examine a single path and return its current entry, or null when it is
- * neither a repo nor an offload placeholder anymore (e.g. it was trashed).
+ * Re-examine a single path and return its current entry, or null when it is no entry anymore (e.g. it
+ * was trashed): neither a repo nor an offload placeholder, nor a project.
  */
 export async function inspectPath(root: string, fullPath: string, protocol: Protocol): Promise<RepoEntry | null> {
   let names: string[];
@@ -202,8 +254,10 @@ export async function inspectPath(root: string, fullPath: string, protocol: Prot
   } catch {
     return null;
   }
+  const isProject = isProjectPath(getConfig().projectsRoot, fullPath);
   let entry: RepoEntry;
   if (names.includes(".git")) entry = await inspectRepo(root, fullPath, protocol);
+  else if (isProject) entry = await inspectPlainFolder(root, fullPath);
   else if (names.includes(OFFLOAD_FILE)) entry = await inspectOffloaded(root, fullPath);
   else return null;
   const sizes = await directorySizes([fullPath]);

@@ -13,6 +13,7 @@ Reponizer keeps a large, structured git repository folder organized. It works wi
 - **Fork awareness** — repos with an upstream remote are tagged as forks and show how far they have fallen behind it; filter for all forks or only those behind, and fast-forward one or all of them with *Sync from Upstream*
 - **Fork to…** — fork a cloned repo to another host or namespace (`⌘⇧F`), with autocompletion for the hosts and namespaces you already use (GitLab subgroups included) and an optional new name; your fork becomes the origin, the old one is kept as upstream, and the folder moves to its new place. On GitHub you can opt in to a real GitHub fork through the GitHub CLI
 - **Create repositories** — set up a new repository as an empty local copy in the right folder, with `origin` already pointing at it (`⌘N` in the list, or the *Create Repository* command); hosts you list under *Push-to-Create Hosts* create them on the first push, anywhere else you create the empty repository on its website and push with *Publish Branch*, and on GitHub you can opt in to the GitHub CLI instead
+- **Projects** *(optional)* — keep work in progress that is on no host in a projects folder next to your repositories: every folder in it is one project, with or without git. Projects show up in the same list with a “project” tag and their own filter; *Create Repository* makes new ones, *Initialize Git Repository* adds git to one, and once a project has an origin, *Relocate Folder to Match Origin* moves it among your repositories
 - **Clone into structure** — paste any git URL (or a bare `github.com/owner/repo` path) and it lands in the right folder, keeping the protocol you pasted; you can also clone straight into a fork of your own
 - **Fetch / Pull everything** — bulk fetch and safe fast-forward pulls with progress and a failure report, optionally once a day in the background
 - **Publish Branch** — push a branch that has never been pushed to `origin` and track it from then on
@@ -36,6 +37,7 @@ Reponizer works out of the box if your repositories live in `~/repos` in a `host
 ### Preferences
 
 - **Repositories Root** — the folder containing all repos (default `~/repos`)
+- **Show projects next to repositories** / **Projects Folder** — tick the checkbox to list the folders in the projects folder (default `~/projects`) as projects; off by default
 - **Default Protocol** — SSH (default) or HTTPS; used for suggested origin URLs and bare-path clones
 - **Max Scan Depth** — how deep to search below the root (increase for GitLab subgroups)
 - **Network Concurrency** — how many repos Fetch All / Pull All sync at once (default 4); raise it to finish faster, lower it if your SSH agent (e.g. 1Password) struggles with parallel connections
@@ -64,13 +66,14 @@ Reponizer works out of the box if your repositories live in `~/repos` in a `host
 - The list opens instantly from cache and rescans in the background; `⌘ R` forces a rescan, `⌥⌘ R` also recomputes folder sizes.
 - **Offloading**: Reponizer refuses to offload a repo with unpushed branches, uncommitted changes, untracked files, or stashes — nothing is ever lost. The freed folder keeps a small `reponizer-offloaded.json` placeholder so you (and the import command) know what belongs there.
 - **Importing on a fresh machine**: choose *Create Offloaded Placeholders* to mirror the whole structure without downloading anything, then restore repos on demand.
+- **Projects**: with *Show projects next to repositories* ticked, every folder directly inside the projects folder is one project, whatever it holds — a git repository without a remote, or a plain folder (shown as “no git”). There is no hierarchy below it. Projects are listed first, never flagged for a missing origin, and left out of Fetch All, Pull All, and the export; filter for *Repositories* or *Projects* to see one or the other. In *Create Repository* (`⌘N`), pick the type *Project with Git* or *Project Without Git*; opened from a project, the form starts on a project.
 - **Creating repositories**: the new local copy is empty apart from one empty “Initial commit”. Every host works the same by default: on a push-to-create host the push itself creates the repository. Anywhere else — or when that fails — create an **empty** repository (no README or license) on the host's website, which the notification opens for you, then run *Publish Branch* on the new repository. If an empty repository already waits on the host, Reponizer simply pushes to it; if one with commits is there, it stops before creating anything. For a GitHub target the form offers a **GitHub CLI** checkbox: ticked, Reponizer creates the repository with the [GitHub CLI](https://cli.github.com) (`brew install gh`, then `gh auth login`) and pushes right away.
 - **Forking**: forks follow the same rules as new repositories. A push-to-create host gets the fork right away, and you pick how much is pushed — all branches and tags, only the current branch, or nothing for now. Anywhere else, or when that fails, create the empty repository on the host's website and run *Push to Origin*, which pushes all branches and tags. An existing empty repository is simply pushed to, and one with commits stops the fork. For a GitHub target, ticking **GitHub CLI** makes a real GitHub fork when the original is someone else's GitHub repository — GitHub copies all branches and tags, and your own local commits go up with *Push to Origin* — and otherwise creates the repository with the GitHub CLI and pushes. GitHub allows one fork of a repository per account, so if you already have one, Reponizer stops and tells you where it is instead of touching anything.
 
 ## Troubleshooting
 
 - **SSH authentication fails when fetching or cloning**: Raycast does not inherit your shell environment. Reponizer automatically falls back to the 1Password SSH agent socket if `SSH_AUTH_SOCK` is unset; for other agent setups, configure the agent in `~/.ssh/config` (e.g. via `IdentityAgent`).
-- **Repos are missing from the list**: they may be deeper than the configured scan depth, or inside a hidden folder — both are skipped.
+- **Repos are missing from the list**: they may be deeper than the configured scan depth, or inside a hidden folder — both are skipped. Folders without git only show up as projects, directly inside the projects folder.
 
 ## Contributing
 
