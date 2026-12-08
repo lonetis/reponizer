@@ -1,5 +1,9 @@
 # Reponizer Changelog
 
+## [Sync Progress] - {PR_MERGE_DATE}
+
+- A fetch or pull that fails because the SSH agent didn't sign now says so, instead of git's "Could not read from remote repository": 1Password, for one, only flags its menu bar icon when Raycast or Tinycast asks for a key, and gives up after a minute unless you approve the request there
+
 ## [Projects] - {PR_MERGE_DATE}
 
 - Projects: work in progress that lives on no host, in a projects folder next to your repositories (`~/projects` by default). Every folder in it is one project — a git repository without a remote, or a plain folder without git. Off by default: tick "Show projects next to repositories" in the preferences to turn them on

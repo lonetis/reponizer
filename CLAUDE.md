@@ -45,7 +45,9 @@ src/
                         + host rules (aliases, host-only, push-to-create)
     git.ts              execFile wrapper: PATH fix, GIT_TERMINAL_PROMPT=0, ssh BatchMode,
                         1Password SSH agent fallback, timeouts, GitError with stderr,
-                        `-c log.showSignature=false` (user config would put signature checks into parsed stdout)
+                        `-c log.showSignature=false` (user config would put signature checks into parsed stdout);
+                        an SSH agent that didn't sign (`GitError.sshAgentRefused`) becomes the reason, with
+                        the 1Password approval hint, instead of git's "Could not read from remote repository"
     scan.ts             Directory walk: finds .git dirs and offload placeholders (skipping the projects
                         folder); findProjectDirs lists the projects folder one level deep
     status.ts           Parser for `git status --porcelain=v2 --branch`

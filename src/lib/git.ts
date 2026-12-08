@@ -47,7 +47,24 @@ export class GitError extends Error {
     super(message);
     this.name = "GitError";
   }
+
+  /** The SSH agent held the key but didn't sign with it: refused, or nobody approved the request in time. */
+  get sshAgentRefused(): boolean {
+    return sshAgentRefusal(this.stderr) !== undefined;
+  }
 }
+
+/**
+ * ssh's report of an agent that has the key but didn't sign, e.g. `sign_and_send_pubkey: signing failed for
+ * ED25519 "…" from agent: communication with agent failed`. 1Password's agent ends that way when a request
+ * waits unapproved: for a background app like Raycast or Tinycast it shows no dialog, it only flags its menu
+ * bar icon, and gives up after a minute. git then only says "Could not read from remote repository".
+ */
+function sshAgentRefusal(stderr: string): string | undefined {
+  return /sign_and_send_pubkey: signing failed .*from agent: (.+)/.exec(stderr)?.[1]?.trim();
+}
+
+export const SSH_APPROVAL_HINT = "If 1Password holds the key, approve the request from its menu bar icon.";
 
 /**
  * User config that changes the stdout we parse. `log.showSignature` prints gpg/ssh verification
@@ -75,9 +92,12 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
 /**
  * The line of stderr that explains a failure. Commands like clone print progress ("Cloning
  * into …") to stderr before the actual error, so the first line is often just noise: prefer
- * the last `fatal:`/`error:` line, else the last non-empty one.
+ * the last `fatal:`/`error:` line, else the last non-empty one. An SSH agent that didn't sign
+ * comes first, since git's own line for it only says the remote couldn't be read.
  */
 function stderrReason(stderr: string): string | undefined {
+  const refusal = sshAgentRefusal(stderr);
+  if (refusal) return `the SSH agent didn't sign with the key (${refusal}). ${SSH_APPROVAL_HINT}`;
   const lines = stderr
     .split(/[\r\n]+/)
     .map((line) => line.trim())
