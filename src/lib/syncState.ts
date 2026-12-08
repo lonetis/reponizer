@@ -1,6 +1,8 @@
 import { environment, launchCommand, LaunchType } from "@raycast/api";
 import fs from "node:fs";
 import path from "node:path";
+import type { DetachedGitFiles } from "./git";
+import type { HostGate } from "./hostGate";
 import type { OpResult } from "./ops";
 
 /**
@@ -44,6 +46,35 @@ export interface SyncRun {
   /** The run itself failed, e.g. the scan before it. */
   error?: string;
   dismissed?: boolean;
+
+  // What a run needs to go on in the next segment (`syncRunner`); dropped once it finished.
+  /** Repos not started yet, in order. */
+  queue?: QueuedRepo[];
+  /** Started repos whose detached git call hasn't reported back yet. */
+  jobs?: RunningJob[];
+  gate?: HostGate;
+  /** The segment that wrote this launched the next one and stopped. */
+  handoff?: boolean;
+  /** Numbers the jobs' files. */
+  jobCount?: number;
+}
+
+export interface QueuedRepo {
+  fullPath: string;
+  relativePath: string;
+  /** The hosts its remotes reach over SSH: `hostGate` lets one request through to each first. */
+  hosts: string[];
+  /** Earlier attempts whose SSH connection the server dropped. */
+  attempt: number;
+  /** Not before this time: the pause before a retry. */
+  notBefore?: number;
+}
+
+export interface RunningJob extends QueuedRepo {
+  files: DetachedGitFiles;
+  startedAt: number;
+  /** The hosts it is the first request to; empty when it isn't. */
+  probing: string[];
 }
 
 export interface SyncFailure {

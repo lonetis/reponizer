@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
@@ -96,6 +96,59 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
     const reason = err.killed ? "timed out" : stderrReason(stderr) || err.message;
     throw new GitError(`git ${args[0]}: ${reason}`, args, stderr);
   }
+}
+
+/** The files a detached git call leaves behind: everything it printed, then its exit status. */
+export interface DetachedGitFiles {
+  output: string;
+  status: string;
+}
+
+/** Exit status of a git call the watchdog stopped (SIGTERM). */
+const KILLED_STATUS = 143;
+
+/**
+ * Starts git in a detached process that outlives the command starting it: Tinycast ends a background
+ * command after about a minute and a user-started one as soon as another command opens, while a single
+ * fetch may wait that long for 1Password alone. The shell writes git's output (stdout and stderr) and
+ * then its exit status into `files`, the status renamed into place so that a reader never sees half of
+ * it. Its watchdog checks every second and stops git after `timeoutMs`, so nothing lingers.
+ */
+export function startDetachedGit(cwd: string, args: string[], files: DetachedGitFiles, timeoutMs: number): void {
+  const script = `
+output="$1"; status="$2"; seconds="$3"; shift 3
+git "$@" >"$output" 2>&1 &
+pid=$!
+( elapsed=0
+  while [ "$elapsed" -lt "$seconds" ] && kill -0 "$pid" 2>/dev/null; do sleep 1; elapsed=$((elapsed + 1)); done
+  kill "$pid" 2>/dev/null ) &
+wait "$pid"
+echo "$?" >"$status.tmp" && mv "$status.tmp" "$status"
+`;
+  const seconds = String(Math.ceil(timeoutMs / 1000));
+  const child = spawn(
+    "/bin/sh",
+    ["-c", script, "reponizer-git", files.output, files.status, seconds, ...OUTPUT_CONFIG, "-C", cwd, ...args],
+    { env: gitEnv(), detached: true, stdio: "ignore" },
+  );
+  child.unref();
+}
+
+/** A finished detached git call, or undefined while it runs. Its files are removed once read. */
+export function readDetachedGit(files: DetachedGitFiles): { status: number; output: string } | undefined {
+  if (!fs.existsSync(files.status)) return undefined;
+  const status = Number(fs.readFileSync(files.status, "utf8").trim());
+  const output = fs.existsSync(files.output) ? fs.readFileSync(files.output, "utf8") : "";
+  fs.rmSync(files.status, { force: true });
+  fs.rmSync(files.output, { force: true });
+  return { status, output };
+}
+
+/** The GitError `git()` would have thrown for a failed detached call. */
+export function detachedGitError(args: string[], status: number, output: string): GitError {
+  const stderr = output.trim();
+  const reason = status === KILLED_STATUS ? "timed out" : stderrReason(stderr) || `exit status ${status}`;
+  return new GitError(`git ${args[0]}: ${reason}`, args, stderr);
 }
 
 /**
