@@ -6,6 +6,7 @@ import { OFFLOAD_FILE } from "./scan";
 import { isClean } from "./status";
 import type { Protocol, Repo } from "./types";
 import { buildRemoteUrl, coerceCloneUrl, parseRemoteUrl, relativePathForUrl } from "./remotes";
+import { finishProbe, gateDecision, isProbing, refusedResult, sshHostsOf, startProbe, type HostGate } from "./hostGate";
 import { errorDetails, errorMessage } from "./util";
 
 export interface OpResult {
@@ -20,7 +21,7 @@ export interface OpResult {
   sshAgentRefused?: boolean;
 }
 
-function failed(base: Pick<OpResult, "fullPath" | "relativePath">, error: unknown): OpResult {
+export function failed(base: Pick<OpResult, "fullPath" | "relativePath">, error: unknown): OpResult {
   return {
     ...base,
     ok: false,
@@ -30,28 +31,71 @@ function failed(base: Pick<OpResult, "fullPath" | "relativePath">, error: unknow
   };
 }
 
-const NETWORK_TIMEOUT = 120_000;
+export const NETWORK_TIMEOUT = 120_000;
+
+/** Further attempts of a network git call whose SSH connection the server dropped. */
+export const DROPPED_CONNECTION_RETRIES = 2;
 
 /**
- * Runs a network git call again once when the server dropped the SSH connection before anything
- * happened (`GitError.connectionDropped`), after a random pause, so the retries of a bulk run don't
- * arrive at once again.
+ * A server that refuses more connections (sshd's MaxStartups) drops them right away. A connection closed
+ * after longer was most likely waiting for the SSH agent's approval, which a retry would only repeat.
+ */
+export const QUICK_DROP_MS = 10_000;
+
+/** The pause before the next attempt after a dropped connection: random, so retries don't arrive at once. */
+export function droppedConnectionPause(attempt: number): number {
+  return (attempt + 1) * (1_000 + Math.random() * 2_000);
+}
+
+/** git's arguments for Fetch All / Pull All on one repo; pulls are fast-forward only. */
+export const SYNC_ARGS = { fetch: ["fetch", "--all", "--prune"], pull: ["pull", "--ff-only"] } as const;
+
+/** Why a fetch leaves a repo alone, or undefined when it fetches. */
+export function fetchSkip(repo: Repo): OpResult | undefined {
+  const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
+  if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
+  return undefined;
+}
+
+/** Why a pull leaves a repo alone (dirty, detached, upstream-less, …), or undefined when it pulls. */
+export function pullSkip(repo: Repo): OpResult | undefined {
+  const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
+  if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
+  if (!repo.status) return { ...base, ok: false, error: repo.error ?? "status unknown" };
+  if (repo.status.detached) return { ...base, ok: true, skipped: "detached HEAD" };
+  if (!repo.status.upstream) return { ...base, ok: true, skipped: "no upstream" };
+  if (repo.status.conflicted > 0) return { ...base, ok: true, skipped: "merge conflicts" };
+  if (!isClean(repo.status)) return { ...base, ok: true, skipped: "uncommitted changes" };
+  return undefined;
+}
+
+/**
+ * Runs a fetch or pull again when the server dropped the SSH connection (`GitError.connectionDropped`):
+ * fetching again is harmless, and a fast-forward pull only merges once its fetch got through. Each retry
+ * waits a random, growing pause, so the retries of a bulk run don't arrive at once again.
  */
 async function retryDroppedConnection(cwd: string, args: string[]): Promise<void> {
-  try {
-    await git(cwd, args, { timeoutMs: NETWORK_TIMEOUT });
-  } catch (error) {
-    if (!(error instanceof GitError) || !error.connectionDropped) throw error;
-    await new Promise((resolve) => setTimeout(resolve, 1_000 + Math.random() * 2_000));
-    await git(cwd, args, { timeoutMs: NETWORK_TIMEOUT });
+  for (let attempt = 0; ; attempt++) {
+    const started = Date.now();
+    try {
+      await git(cwd, args, { timeoutMs: NETWORK_TIMEOUT });
+      return;
+    } catch (error) {
+      const quickDrop = error instanceof GitError && error.connectionDropped && Date.now() - started < QUICK_DROP_MS;
+      if (attempt >= DROPPED_CONNECTION_RETRIES || !quickDrop) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, droppedConnectionPause(attempt)));
+    }
   }
 }
 
 export async function fetchRepo(repo: Repo): Promise<OpResult> {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
-  if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
+  const skip = fetchSkip(repo);
+  if (skip) return skip;
   try {
-    await retryDroppedConnection(repo.fullPath, ["fetch", "--all", "--prune"]);
+    await retryDroppedConnection(repo.fullPath, [...SYNC_ARGS.fetch]);
     return { ...base, ok: true };
   } catch (error) {
     return failed(base, error);
@@ -61,14 +105,10 @@ export async function fetchRepo(repo: Repo): Promise<OpResult> {
 /** Fast-forward pull only; dirty, detached, and upstream-less repos are skipped, never touched. */
 export async function pullRepo(repo: Repo): Promise<OpResult> {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
-  if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
-  if (!repo.status) return { ...base, ok: false, error: repo.error ?? "status unknown" };
-  if (repo.status.detached) return { ...base, ok: true, skipped: "detached HEAD" };
-  if (!repo.status.upstream) return { ...base, ok: true, skipped: "no upstream" };
-  if (repo.status.conflicted > 0) return { ...base, ok: true, skipped: "merge conflicts" };
-  if (!isClean(repo.status)) return { ...base, ok: true, skipped: "uncommitted changes" };
+  const skip = pullSkip(repo);
+  if (skip) return skip;
   try {
-    await retryDroppedConnection(repo.fullPath, ["pull", "--ff-only"]);
+    await retryDroppedConnection(repo.fullPath, [...SYNC_ARGS.pull]);
     return { ...base, ok: true };
   } catch (error) {
     return failed(base, error);
@@ -94,22 +134,12 @@ export interface RunListener {
 }
 
 /** A first request to an SSH host that takes longer than this may be waiting for the agent's approval. */
-const SLOW_SSH_MS = 4_000;
-
-/** The host an operation talks to over SSH, as `host[:port]`: origin's, or the first remote's. */
-function sshHostOf(repo: Repo): string | undefined {
-  const remote = parseRemoteUrl((repo.origin ?? repo.remotes[0])?.fetchUrl ?? "");
-  if (remote?.protocol !== "ssh") return undefined;
-  return remote.port ? `${remote.host}:${remote.port}` : remote.host;
-}
+export const SLOW_SSH_MS = 4_000;
 
 /**
- * Runs `op` on `concurrency` repos at a time. The first repo that reaches an SSH host runs alone: an
- * SSH agent that asks before it signs (1Password) then asks once per host instead of once per parallel
- * request, and once that request went through, the host's other repos follow in parallel. If the agent
- * refused it, they fail with the same error at once instead of each waiting a minute for an approval
- * nobody gives. A skipped repo never reached the host, so the next one takes its place. While a host's
- * first request runs, its other repos stay queued and the free slots take repos of other hosts.
+ * Runs `op` on `concurrency` repos at a time, reaching each SSH host with one request first
+ * (`hostGate`). While a host's first request runs, its other repos stay queued and hold no slot: the
+ * slots take the first repo that may run, and only wait when every repo left waits for some host.
  */
 export async function runOnRepos(
   repos: Repo[],
@@ -118,8 +148,8 @@ export async function runOnRepos(
   listener: RunListener = {},
 ): Promise<OpResult[]> {
   const results = new Array<OpResult>(repos.length);
-  const queue = repos.map((repo, index) => ({ repo, index, host: sshHostOf(repo) }));
-  const hosts = new Map<string, { probing: boolean; settled?: OpResult }>();
+  const queue = repos.map((repo, index) => ({ repo, index, hosts: sshHostsOf(repo) }));
+  const gate: HostGate = {};
   const slowHosts = new Set<string>();
   let done = 0;
   let probeEnded = signal();
@@ -128,44 +158,39 @@ export async function runOnRepos(
     listener.onStart?.(repo);
     return op(repo);
   };
-  /** The next repo that may run now: one without SSH, or whose host isn't waiting for its first request. */
+  /** The first repo that may run, with what it does; several hosts at once only when nothing else could. */
   const take = () => {
-    const position = queue.findIndex((item) => !item.host || !hosts.get(item.host)?.probing);
-    return position === -1 ? undefined : queue.splice(position, 1)[0];
+    for (const allowSeveral of [false, !isProbing(gate)]) {
+      const position = queue.findIndex((item) => gateDecision(gate, item.hosts, allowSeveral).kind !== "wait");
+      if (position !== -1) {
+        const [item] = queue.splice(position, 1);
+        return { ...item, decision: gateDecision(gate, item.hosts, allowSeveral) };
+      }
+    }
+    return undefined;
   };
-  const probe = async (repo: Repo, host: string) => {
-    const state = { probing: true };
-    hosts.set(host, state);
+  const probe = async (repo: Repo, hosts: string[]) => {
+    startProbe(gate, hosts);
     const timer = setTimeout(() => {
-      slowHosts.add(host);
+      hosts.forEach((host) => slowHosts.add(host));
       listener.onSlowSshHosts?.([...slowHosts]);
     }, SLOW_SSH_MS);
+    let result: OpResult | undefined;
     try {
-      const result = await start(repo);
-      hosts.set(host, { probing: false, settled: result.skipped ? undefined : result });
+      result = await start(repo);
       return result;
     } finally {
       clearTimeout(timer);
-      if (slowHosts.delete(host)) listener.onSlowSshHosts?.([...slowHosts]);
+      if (result) finishProbe(gate, hosts, result);
+      else hosts.forEach((host) => delete gate[host]);
+      if (hosts.some((host) => slowHosts.delete(host))) listener.onSlowSshHosts?.([...slowHosts]);
       probeEnded.resolve();
       probeEnded = signal();
     }
   };
-  const runItem = async ({ repo, host }: (typeof queue)[number]): Promise<OpResult> => {
-    if (!host) return start(repo);
-    const settled = hosts.get(host)?.settled;
-    if (settled?.sshAgentRefused) {
-      const { error, details } = settled;
-      return {
-        fullPath: repo.fullPath,
-        relativePath: repo.relativePath,
-        ok: false,
-        error,
-        details,
-        sshAgentRefused: true,
-      };
-    }
-    return settled ? start(repo) : probe(repo, host);
+  const runItem = ({ repo, decision }: NonNullable<ReturnType<typeof take>>): Promise<OpResult> => {
+    if (decision.kind === "refused") return Promise.resolve(refusedResult(repo, decision));
+    return decision.kind === "probe" ? probe(repo, decision.hosts) : start(repo);
   };
 
   const worker = async () => {

@@ -54,11 +54,12 @@ export class GitError extends Error {
   }
 
   /**
-   * The server dropped the SSH connection during the key exchange, before anything else happened: sshd
-   * does that to connections beyond its MaxStartups, e.g. when a bulk run opens several at once.
+   * The server closed or reset the SSH connection, as sshd does to connections beyond its MaxStartups,
+   * e.g. when a bulk run opens several at once (`Connection closed by <address> port 22`, at times after
+   * `kex_exchange_identification:`).
    */
   get connectionDropped(): boolean {
-    return /kex_exchange_identification: /.test(this.stderr);
+    return /kex_exchange_identification: |^Connection (closed|reset) by \S+ port \d+/m.test(this.stderr);
   }
 }
 
