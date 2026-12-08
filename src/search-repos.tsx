@@ -1,7 +1,9 @@
-import { Action, ActionPanel, Cache, Color, Icon, List, openExtensionPreferences } from "@raycast/api";
-import { useMemo, useRef, useState } from "react";
+import { Action, ActionPanel, Cache, Color, Icon, LaunchProps, List, openExtensionPreferences } from "@raycast/api";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RepoListItem } from "./components/RepoListItem";
+import { SyncProgressSection } from "./components/SyncProgress";
 import { useRepoIndex } from "./hooks/useRepoIndex";
+import { useSyncState } from "./hooks/useSyncState";
 import { getConfig } from "./lib/config";
 import type { Filter } from "./lib/filters";
 import { hostOf, matchesFilter, ownerOf } from "./lib/filters";
@@ -9,6 +11,7 @@ import { PROJECTS_GROUP } from "./lib/inspect";
 import type { SortOrder } from "./lib/sorting";
 import { isSortOrder, SORT_ORDERS, sortEntries } from "./lib/sorting";
 import type { RepoEntry } from "./lib/types";
+import { isRunning } from "./lib/syncState";
 import { pluralize } from "./lib/util";
 
 const viewCache = new Cache();
@@ -62,6 +65,7 @@ function FilterDropdown({
         <List.Dropdown.Item title="Forks" value="forks" icon={Icon.Duplicate} />
         <List.Dropdown.Item title="Forks Behind Upstream" value="fork-behind" icon={Icon.ArrowDown} />
         <List.Dropdown.Item title="Offloaded" value="offloaded" icon={Icon.Cloud} />
+        <List.Dropdown.Item title="Sync Failures" value="sync-failed" icon={Icon.XMarkCircle} />
       </List.Dropdown.Section>
       {showProjects && (
         <List.Dropdown.Section title="Category">
@@ -113,10 +117,16 @@ function sectionSubtitle(entries: RepoEntry[]): string {
   return `${pluralize(repos, "repo")} · ${pluralize(projects, "project")}`;
 }
 
-export default function Command() {
+/** "Show Failures" of a Fetch All or Pull All toast opens the list on this filter. */
+type LaunchContext = { filter?: Filter };
+
+export default function Command(props: LaunchProps<{ launchContext: LaunchContext }>) {
   const ctl = useRepoIndex();
+  const sync = useSyncState();
   const showProjects = useRef(!!getConfig().projectsRoot).current;
-  const [storedFilter, setStoredFilter] = useState<Filter>(() => (viewCache.get(FILTER_KEY) as Filter) ?? "all");
+  const [storedFilter, setStoredFilter] = useState<Filter>(
+    () => props.launchContext?.filter ?? (viewCache.get(FILTER_KEY) as Filter) ?? "all",
+  );
   const setFilter = (value: Filter) => {
     viewCache.set(FILTER_KEY, value);
     setStoredFilter(value);
@@ -140,8 +150,17 @@ export default function Command() {
       ? "all"
       : storedFilter;
 
+  // A run in its own command refreshed the repos in its own copy of the cache, which this list doesn't
+  // see (Tinycast hands each command a copy at its start), so the list rescans when one ends.
+  const syncRunning = isRunning(sync.run);
+  const wasSyncRunning = useRef(syncRunning);
+  useEffect(() => {
+    if (wasSyncRunning.current && !syncRunning) void ctl.refresh();
+    wasSyncRunning.current = syncRunning;
+  }, [syncRunning]);
+
   const sections = useMemo((): Section[] => {
-    const filtered = entries.filter((entry) => matchesFilter(entry, filter));
+    const filtered = entries.filter((entry) => matchesFilter(entry, filter, sync.failures[entry.fullPath]));
     if (sortOrder !== "path") {
       if (filtered.length === 0) return [];
       const title = SORT_ORDERS.find((order) => order.value === sortOrder)?.title ?? "";
@@ -164,7 +183,7 @@ export default function Command() {
     // Projects are the work in progress, so they come first.
     if (projects.length === 0) return repoSections;
     return [{ key: "projects", title: PROJECTS_GROUP, entries: projects }, ...repoSections];
-  }, [entries, filter, sortOrder]);
+  }, [entries, filter, sortOrder, sync.failures]);
 
   return (
     <List
@@ -209,12 +228,14 @@ export default function Command() {
           }
         />
       )}
+      <SyncProgressSection sync={sync} showFailures={() => setFilter("sync-failed")} />
       {sections.map((section) => (
         <List.Section key={section.key} title={section.title} subtitle={sectionSubtitle(section.entries)}>
           {section.entries.map((entry) => (
             <RepoListItem
               key={entry.fullPath}
               entry={entry}
+              syncFailure={sync.failures[entry.fullPath]}
               ctl={ctl}
               showDetail={showDetail}
               setShowDetail={setShowDetail}

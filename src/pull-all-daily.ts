@@ -1,7 +1,6 @@
-import { runScheduledBulkCommand } from "./lib/bulkCommand";
-import { pullRepo } from "./lib/ops";
+import { runSyncCommand } from "./lib/bulkCommand";
 
 /** Pull All on a daily `interval` (opt-in: the command is disabled by default). */
 export default async function Command() {
-  await runScheduledBulkCommand("Pulling", pullRepo);
+  await runSyncCommand("pull", { scheduled: true });
 }

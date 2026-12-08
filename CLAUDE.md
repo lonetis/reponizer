@@ -17,14 +17,16 @@ src/
   search-repos.tsx      Main command: hierarchical list, search, filters, detail panel
   clone-repo.tsx        Clone form (URL → destination preview → clone)
   create-repo.tsx       Create command: CreateRepoForm on the cached index (optional name argument)
-  fetch-all.ts          no-view bulk fetch (thin wrapper over lib/bulkCommand)
-  pull-all.ts           no-view bulk pull (fast-forward only)
-  pull-all-daily.ts     pull-all on `interval: 1d` (disabledByDefault): lib/bulkCommand's runScheduledBulkCommand
+  fetch-all.ts          no-view bulk fetch: lib/bulkCommand's runSyncCommand("fetch"); the list launches it
+                        in the background
+  pull-all.ts           no-view bulk pull (fast-forward only), the same way
+  pull-all-daily.ts     pull-all on `interval: 1d` (disabledByDefault): runSyncCommand("pull", { scheduled })
   export-repos.ts       no-view export (Downloads file + clipboard + LocalStorage snapshot)
   import-repos.tsx      Import form (file or snapshot → clone / placeholders)
   menubar-status.tsx    Menu bar health overview (reads cache; disabledByDefault)
   components/
-    RepoListItem.tsx    List item, accessories, detail metadata
+    RepoListItem.tsx    List item, accessories (a failed fetch/pull first), detail metadata
+    SyncProgress.tsx    The Fetch All / Pull All section on top of the list: progress, SSH approval hint, outcome
     RepoActions.tsx     The full action panel (open/copy/sync/fork/remotes/storage/index)
     RemotesView.tsx     Manage-remotes sub-list + add/edit form (prefillable name/URL)
     ForkView.tsx        Fork form (host/namespace/name → plan preview → executeFork); also exports the
@@ -37,6 +39,7 @@ src/
   hooks/
     useRepoIndex.ts     Cache-first index hook: instant render, background rescan
     useRepoTarget.ts    Host/namespace selection state + options from the structures under the root
+    useSyncState.ts     Polls the sync state files (another command writes them while it runs)
   lib/
     types.ts            All shared types (Repo, OffloadedRepo, RepoIndex, RemoteCheck, ForkInfo, …)
     config.ts           Preferences → Config (root, depth, protocol, network concurrency, apps,
@@ -88,8 +91,12 @@ src/
     filters.ts          List filter predicates + attention reasons (shared with menu bar)
     sorting.ts          List sort orders: grouped "path" (default) or one flat list by last activity
                         (lastActivityOf), name, or size
-    bulkCommand.ts      Driver shared by fetch-all/pull-all (toast) and pull-all-daily (runScheduledBulkCommand:
-                        background runs report via updateCommandMetadata subtitle and throw on failures)
+    bulkCommand.ts      runSyncCommand, the driver of all three sync commands: progress into the sync state,
+                        a toast with progress and outcome in its title when the user started it, the
+                        command's subtitle, a throw on failures only for the scheduled background run
+    syncState.ts        Sync state shared between the sync commands, the list and the menu bar: the current
+                        or last run (progress, heartbeat) and each repo's last failed fetch/pull, as JSON
+                        files in `environment.supportPath`; launchSync starts a sync command in the background
 ```
 
 ## Data flow
@@ -109,6 +116,7 @@ src/
 - **Projects are opt-in, flat, and live beside the repos**: the "Show projects next to repositories" checkbox (`enableProjects`, no title on purpose — a checkbox title reads as a heading over the preferences below it — off by default) turns on `projectsRoot` (`~/projects` by default; ignored when it equals the repos root). With it off, nothing is scanned or shown — the index is identical to before. Every visible subfolder of the projects folder is one project (no nesting, no depth limit, a missing folder holds none) and carries `project: true`; `scan.isProjectPath` (parent folder === `projectsRoot`) is the one test, used by `inspect.baseFields` and `inspectPath`. A project's `relativePath` is just its name and its `group` is `inspect.PROJECTS_GROUP` ("Projects") — code that joins `relativePath` onto the root must skip projects (`placementProblem`, export). With `.git` it is a `Repo` with `RemoteCheck.state` `project` (`remotes.checkProjectRemotes`: reported, never judged — no attention reason, no Fix Origin; with an origin "Relocate Folder to Match Origin" moves it into the repos root); without, a `PlainFolder` (`kind: "folder"`, `modifiedAt` = newest mtime of its direct children, the folder's own mtime only when empty, because Finder's `.DS_Store` writes bump it). Projects have no host or owner (`filters.hostOf`/`ownerOf` return `""`), so they stay out of host/owner filters, `knownNamespaces`, and `primaryHost`; they are also left out of bulk syncs, Fork, Offload, and the export. The projects folder may sit inside the root (`findRepoDirs` skips it, `placementProblem` refuses repos inside it, `pruneEmptyParents` keeps it) or above it (the folder leading to the root is no project). The list renders projects as their own first section (purple icon, “project” tag, `List.Item` id = `fullPath`, since a project's name can equal a top-level folder); the "Repositories"/"Projects" filters and the create form's "Type" field only appear while projects are on.
 - **Offload safety**: `offload.findUnsyncedState` fetches origin first, then blocks on uncommitted/untracked changes, stashes, and any branch that is ahead, upstream-less, or tracking a gone upstream. The working copy is renamed aside, the placeholder (`reponizer-offloaded.json`, schema `reponizer/offloaded`, includes origin + all remotes + branch + size) is written, then the copy is trashed; failures roll back. Restore refuses non-empty folders and re-creates the placeholder if the clone fails.
 - **Bulk runs reach each SSH host with one request first** (`ops.runOnRepos`): the host's other repos wait until a repo actually contacted it (a skipped repo hands the turn on), then run in parallel. SSH agents that ask before signing (1Password asks Raycast and Tinycast through its menu bar icon only, and gives up after a minute) thus ask once per host, and when the agent refused, the host's remaining repos fail at once with that error (`OpResult.sshAgentRefused`). `RunListener.onSlowSshHosts` names hosts whose first request is still running after a few seconds, for the "approve in 1Password" hint.
+- **Fetch All and Pull All always run in their no-view command** (`bulkCommand.runSyncCommand`), also when the list starts them (`syncState.launchSync`, `LaunchType.Background`): a view ends the moment the launcher hides, and approving an SSH request in 1Password's menu bar hides it. The run writes its progress to `sync-run.json` (at most every 250 ms, and a heartbeat every 2 s, so a long git call doesn't look like a dead run; a run is dead after 15 s without one) and each repo's outcome to `sync-failures.json` (a failure replaces the last one, a success clears it, a skip leaves it). `useSyncState` polls both; `SyncProgressSection` shows the run on top of the list for 30 minutes after it ends, the repo rows and details show the failures, the "Sync Failures" filter and `attentionReasons` (list and menu bar) count them. Only one run at a time: a run refuses to start while another is alive. The single-repo Fetch and Pull record their outcome too. When a run ends while the list is open, the list rescans, since the run refreshed its own copy of the index cache.
 - **Pull is always `--ff-only`** and skips dirty/detached/conflicted/upstream-less repos (`ops.pullRepo`). Never introduce merging pulls.
 - **"Publish Branch" is the one-branch push**: `ops.publishBranch` runs `push --set-upstream origin HEAD` and is offered only while `ops.hasUnpublishedBranch` holds (origin present, branch attached, has commits, no upstream). Unlike the fork's "Push to Origin" it never carries other branches or tags.
 - **"Sync from Upstream" is fast-forward only too** (`fork.syncForkRepo`: fetch the upstream remote, then `merge --ff-only <upstream-ref>`). It skips dirty/detached/conflicted repos, repos without a matching upstream branch, `behind === 0`, and anything with local commits ahead of the upstream ref. Never introduce a merging or rebasing variant.
@@ -127,21 +135,23 @@ src/
 - **New list filter**: add a value to `Filter` + a branch in `matchesFilter` (`lib/filters.ts`) and an item in the dropdown (`search-repos.tsx`).
 - **New sort order**: add a value to `SortOrder` + `SORT_ORDERS` and a branch in `sortEntries` (`lib/sorting.ts`); the "Sort Order" section of the search-bar dropdown and the "Sort by" submenu (`⌥⌘S`) list it automatically; the order is persisted in the `Cache` under `sort-order`. Every order but `path` renders one flat section with the group as item subtitle.
 - **New per-repo action**: add to the matching section component in `RepoActions.tsx`; use `withToast` + `ctl.reconcile(fullPath)` after mutating.
-- **New bulk operation**: implement an `(repo) => Promise<OpResult>` in `ops.ts` and reuse `runBulkCommand` / `runOnRepos`. Inside the action panel the helper is the module-level `bulkAction(ctl, title, op, select?)` in `RepoActions.tsx`; the optional selector narrows the run to a subset of the healthy repos ("Sync All Forks from Upstream" passes `(repo) => !!repo.fork`).
+- **New bulk operation**: implement an `(repo) => Promise<OpResult>` in `ops.ts` and reuse `runOnRepos`; one that should run in the background with progress in the list becomes a `SyncOp` (`OPERATIONS` in `bulkCommand.ts`, `SYNC_WORDS`/`SYNC_COMMANDS` in `syncState.ts`) with a no-view command calling `runSyncCommand`. Inside the action panel the helper is the module-level `bulkAction(ctl, title, op, select?)` in `RepoActions.tsx`; the optional selector narrows the run to a subset of the healthy repos ("Sync All Forks from Upstream" passes `(repo) => !!repo.fork`).
 - **New entry state on disk**: extend `scan.ts` detection, add a `kind` to `RepoEntry` (today `repo | offloaded | folder`), handle it in `inspectPath`, `RepoListItem`, and `originUrlOf`, bump `CACHE_VERSION`.
 - **New creation method** (e.g. a host API with a token): add a `CreationMethod`, route hosts to it in `hosting.creationMethodFor` (an opt-in like the GitHub CLI's, so the default stays the same for every host), and handle it in `provisionRemote` the way the GitHub CLI is handled: on success, push and report a failed push as `push-failed`; on failure, return `needs-remote` with the reason. Create and fork both pick it up.
 - **New command**: add the manifest entry in `package.json` (name must match the `src/<name>.tsx?` file) plus the source file.
 
 ## Gotchas
 
-- `Cache` is shared across all commands of the extension — that is what makes no-view commands able to update the list's data.
+- `Cache` is shared across all commands of the extension — that is what makes no-view commands able to update the list's data. Tinycast, though, hands each command a copy of the Cache when it starts and never updates it, so a running command never sees another one's writes: live state between running commands (the sync progress) goes through files in `environment.supportPath`, which every command reads afresh.
 - `git-url-parse`'s `full_name` includes GitLab subgroups (`group/sub/repo`); code must not assume exactly `owner/name`.
 - Offloaded placeholders make `cloneRepo` fail with a pointer to "Restore Local Copy" instead of cloning over the folder.
 - `confirmAlert` centres its message and has no alignment option, so dialogs keep lines short instead of labelling them: `util.describeTransition` puts a from/to pair on separate lines with the arrow between. Raycast also truncates the message after a few lines ("…"), so the explanatory sentence goes into the alert title, never as a lead line above the pair. Multi-fact strings joined with `·` or `→` wrap mid-path and are unreadable there; labelled key/value layout belongs in `Form.Description` rows (`ForkView`, clone form), which Raycast left-aligns.
 - Raycast's native dropdown filtering (`filtering`) breaks when the items change while the user searches, e.g. to offer the typed text as an item of its own. Searchable host/namespace dropdowns therefore pass `filtering={false}` and get pre-filtered items from `targets.targetOptions`: matches, then the typed value, then the current value — a controlled dropdown must always contain its value, and last it never takes the highlight (and the Enter key) from a match. Picking a value clears the query (`useRepoTarget`), since a leftover query would still filter the next time the dropdown opens.
 - Raycast `Form` children must be direct `Form.*` elements — a wrapper component rendering several fields is not accepted. Shared form logic therefore ships as a hook: `hooks/useRepoTarget.ts` holds the host/namespace state plus the option lists, and each form (`ForkView`, the clone destination form, `CreateRepoForm`) renders its own `Form.Dropdown`s from it.
 - The search bar takes a single accessory, so filter and sort order share one `List.Dropdown`. It is controlled by the filter (persisted in the `Cache` under `filter`, not `storeValue`): sort items carry a `sort:` value prefix, and picking one changes only the order, so the dropdown keeps showing the filter. A remembered host/owner filter that no longer exists falls back to "all", since a controlled dropdown must contain its value.
-- A background launch (`environment.launchType === LaunchType.Background`, from a manifest `interval`) must not show toasts, HUDs, or alerts — they would fire on a timer, and Tinycast suppresses them. Report through `updateCommandMetadata` (the command's subtitle) and throw to have the launcher mark the command as failed. Interval commands stay `disabledByDefault`, so nothing runs on a schedule unless the user opts in.
+- A background launch (`environment.launchType === LaunchType.Background`, from a manifest `interval` or from `launchCommand`) must not show toasts, HUDs, or alerts — they would fire on a timer, and Tinycast suppresses them. Report through `updateCommandMetadata` (the command's subtitle) and, for interval runs, throw to have the launcher mark the command as failed; a sync the list launched reports in the list instead. Interval commands stay `disabledByDefault`, so nothing runs on a schedule unless the user opts in.
+- Tinycast's toast is a ribbon that may show only the title, so a long operation's progress and outcome belong in the title (`progressTitle`, `outcomeTitle`), the message only repeats details.
+- 1Password's SSH agent treats requests from Raycast and Tinycast as background requests: no dialog, only a mark on its menu bar icon, and after a minute ssh gets "communication with agent failed". Its log says so (`~/Library/Group Containers/2BUA8C4S2C.com.1password/Library/Application Support/1Password/Data/logs`, "background prompt waiting").
 - The menu bar command runs on an `interval` and must stay cheap: it renders from the cache and only rescans on explicit "Rescan Now".
 - `ray lint` enforces Prettier (printWidth 120) and Raycast eslint rules; run `npm run fix-lint` before committing.
 

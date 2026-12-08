@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { readCachedIndex, rebuildIndex } from "./lib/cache";
 import { getConfig } from "./lib/config";
 import { attentionReasons } from "./lib/filters";
+import { readSyncFailures } from "./lib/syncState";
 import { relativeTime } from "./lib/util";
 
 const MAX_ITEMS = 12;
@@ -14,8 +15,9 @@ export default function Command() {
 
   const problems = useMemo(() => {
     if (!index) return [];
+    const syncFailures = readSyncFailures();
     return index.entries
-      .map((entry) => ({ entry, reasons: attentionReasons(entry) }))
+      .map((entry) => ({ entry, reasons: attentionReasons(entry, syncFailures[entry.fullPath]) }))
       .filter(({ reasons }) => reasons.length > 0);
   }, [index]);
 

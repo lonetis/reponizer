@@ -1,4 +1,5 @@
 import { totalChanges } from "./status";
+import { SYNC_WORDS, type SyncFailure } from "./syncState";
 import type { RemoteCheckState, RepoEntry } from "./types";
 
 export type Filter =
@@ -10,6 +11,7 @@ export type Filter =
   | "forks"
   | "fork-behind"
   | "offloaded"
+  | "sync-failed"
   | "repos"
   | "projects"
   | `host:${string}`
@@ -25,10 +27,19 @@ export function hasRemoteIssue(entry: RepoEntry): boolean {
   return entry.kind === "repo" && !isExpectedRemoteState(entry.remoteCheck.state);
 }
 
-/** Reasons an entry needs attention; empty array means healthy. Shared by the list filter and the menu bar. */
-export function attentionReasons(entry: RepoEntry): string[] {
+/** Why the entry's last fetch or pull failed, as an attention reason. */
+export function syncFailureReason(failure: SyncFailure): string {
+  return `${SYNC_WORDS[failure.op].title} failed: ${failure.error}`;
+}
+
+/**
+ * Reasons an entry needs attention; empty array means healthy. Shared by the list filter and the menu bar.
+ * `syncFailure` is the entry's last failed fetch or pull (`syncState.readSyncFailures`), kept beside the index.
+ */
+export function attentionReasons(entry: RepoEntry, syncFailure?: SyncFailure): string[] {
   const reasons: string[] = [];
   if (entry.error) reasons.push(entry.error);
+  if (syncFailure && entry.kind === "repo") reasons.push(syncFailureReason(syncFailure));
   if (entry.kind !== "repo") return reasons;
   if (!isExpectedRemoteState(entry.remoteCheck.state) && entry.remoteCheck.state !== "unknown") {
     reasons.push(entry.remoteCheck.message);
@@ -41,9 +52,10 @@ export function attentionReasons(entry: RepoEntry): string[] {
   return reasons;
 }
 
-export function matchesFilter(entry: RepoEntry, filter: Filter): boolean {
+export function matchesFilter(entry: RepoEntry, filter: Filter, syncFailure?: SyncFailure): boolean {
   if (filter === "all") return true;
-  if (filter === "attention") return attentionReasons(entry).length > 0;
+  if (filter === "attention") return attentionReasons(entry, syncFailure).length > 0;
+  if (filter === "sync-failed") return entry.kind === "repo" && !!syncFailure;
   if (filter === "remote-issues") return hasRemoteIssue(entry);
   if (filter === "offloaded") return entry.kind === "offloaded";
   if (filter === "repos") return !entry.project;
