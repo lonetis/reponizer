@@ -3,6 +3,7 @@
 ## [Sync Progress] - {PR_MERGE_DATE}
 
 - A fetch or pull that fails because the SSH agent didn't sign now says so, instead of git's "Could not read from remote repository": 1Password, for one, only flags its menu bar icon when Raycast or Tinycast asks for a key, and gives up after a minute unless you approve the request there
+- Fetch All and Pull All first send one request to each SSH host and only then the rest, so an SSH agent that asks before signing asks once per host instead of once per repository; when the request isn't approved, the host's other repositories fail right away with the same reason instead of each waiting a minute
 
 ## [Projects] - {PR_MERGE_DATE}
 

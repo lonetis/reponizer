@@ -22,8 +22,8 @@ async function runOnAllRepos(
     index = await rebuildIndex(config.root, config.maxDepth, config.defaultProtocol);
   }
   const repos = index.entries.filter((e): e is Repo => e.kind === "repo" && !e.error && !e.project);
-  const results = await runOnRepos(repos, op, config.networkConcurrency, (done, total) => {
-    onProgress(`${done}/${total}`);
+  const results = await runOnRepos(repos, op, config.networkConcurrency, {
+    onResult: (_result, done, total) => onProgress(`${done}/${total}`),
   });
   onProgress("Refreshing status…");
   await refreshRepoEntries(

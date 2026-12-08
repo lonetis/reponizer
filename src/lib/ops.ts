@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getConfig } from "./config";
-import { git } from "./git";
+import { git, GitError } from "./git";
 import { OFFLOAD_FILE } from "./scan";
 import { isClean } from "./status";
 import type { Protocol, Repo } from "./types";
 import { buildRemoteUrl, coerceCloneUrl, parseRemoteUrl, relativePathForUrl } from "./remotes";
-import { errorMessage, mapConcurrent } from "./util";
+import { errorDetails, errorMessage, mapConcurrent } from "./util";
 
 export interface OpResult {
   fullPath: string;
@@ -14,6 +14,20 @@ export interface OpResult {
   ok: boolean;
   skipped?: string;
   error?: string;
+  /** The error with git's command and full stderr, for "Copy Failures". */
+  details?: string;
+  /** The SSH agent didn't sign: every other request to the same SSH host would wait for the same approval. */
+  sshAgentRefused?: boolean;
+}
+
+function failed(base: Pick<OpResult, "fullPath" | "relativePath">, error: unknown): OpResult {
+  return {
+    ...base,
+    ok: false,
+    error: errorMessage(error),
+    details: errorDetails(error),
+    sshAgentRefused: error instanceof GitError && error.sshAgentRefused,
+  };
 }
 
 const NETWORK_TIMEOUT = 120_000;
@@ -25,7 +39,7 @@ export async function fetchRepo(repo: Repo): Promise<OpResult> {
     await git(repo.fullPath, ["fetch", "--all", "--prune"], { timeoutMs: NETWORK_TIMEOUT });
     return { ...base, ok: true };
   } catch (error) {
-    return { ...base, ok: false, error: errorMessage(error) };
+    return failed(base, error);
   }
 }
 
@@ -42,7 +56,7 @@ export async function pullRepo(repo: Repo): Promise<OpResult> {
     await git(repo.fullPath, ["pull", "--ff-only"], { timeoutMs: NETWORK_TIMEOUT });
     return { ...base, ok: true };
   } catch (error) {
-    return { ...base, ok: false, error: errorMessage(error) };
+    return failed(base, error);
   }
 }
 
@@ -56,16 +70,88 @@ export async function publishBranch(fullPath: string): Promise<void> {
   await git(fullPath, ["push", "--set-upstream", "origin", "HEAD"], { timeoutMs: NETWORK_TIMEOUT });
 }
 
+export interface RunListener {
+  onStart?: (repo: Repo) => void;
+  /** `done` counts the repos finished so far, this one included. */
+  onResult?: (result: OpResult, done: number, total: number) => void;
+  /** SSH hosts whose first request has been running a while: maybe it waits for the SSH agent's approval. */
+  onSlowSshHosts?: (hosts: string[]) => void;
+}
+
+/** A first request to an SSH host that takes longer than this may be waiting for the agent's approval. */
+const SLOW_SSH_MS = 4_000;
+
+/** The host an operation talks to over SSH, as `host[:port]`: origin's, or the first remote's. */
+function sshHostOf(repo: Repo): string | undefined {
+  const remote = parseRemoteUrl((repo.origin ?? repo.remotes[0])?.fetchUrl ?? "");
+  if (remote?.protocol !== "ssh") return undefined;
+  return remote.port ? `${remote.host}:${remote.port}` : remote.host;
+}
+
+/**
+ * Runs `op` on `concurrency` repos at a time. The first repo that reaches an SSH host runs alone: an
+ * SSH agent that asks before it signs (1Password) then asks once per host instead of once per parallel
+ * request, and once that request went through, the host's other repos follow in parallel. If the agent
+ * refused it, they fail with the same error at once instead of each waiting a minute for an approval
+ * nobody gives. A skipped repo never reached the host, so the next one takes its place.
+ */
 export async function runOnRepos(
   repos: Repo[],
   op: (repo: Repo) => Promise<OpResult>,
   concurrency: number,
-  onProgress?: (done: number, total: number) => void,
+  listener: RunListener = {},
 ): Promise<OpResult[]> {
   let done = 0;
+  const hosts = new Map<string, { probe?: Promise<OpResult>; settled?: OpResult }>();
+  const slowHosts = new Set<string>();
+  const reportSlowHosts = () => listener.onSlowSshHosts?.([...slowHosts]);
+
+  const start = (repo: Repo) => {
+    listener.onStart?.(repo);
+    return op(repo);
+  };
+  const probe = async (repo: Repo, host: string) => {
+    const timer = setTimeout(() => {
+      slowHosts.add(host);
+      reportSlowHosts();
+    }, SLOW_SSH_MS);
+    try {
+      return await start(repo);
+    } finally {
+      clearTimeout(timer);
+      if (slowHosts.delete(host)) reportSlowHosts();
+    }
+  };
+  const gated = async (repo: Repo, host: string): Promise<OpResult> => {
+    const state = hosts.get(host) ?? {};
+    hosts.set(host, state);
+    for (;;) {
+      if (state.settled?.sshAgentRefused) {
+        const { error, details } = state.settled;
+        return {
+          fullPath: repo.fullPath,
+          relativePath: repo.relativePath,
+          ok: false,
+          error,
+          details,
+          sshAgentRefused: true,
+        };
+      }
+      if (state.settled) return start(repo);
+      if (!state.probe) break;
+      await state.probe;
+    }
+    state.probe = probe(repo, host);
+    const result = await state.probe;
+    state.probe = undefined;
+    if (!result.skipped) state.settled = result;
+    return result;
+  };
+
   return mapConcurrent(repos, concurrency, async (repo) => {
-    const result = await op(repo);
-    onProgress?.(++done, repos.length);
+    const host = sshHostOf(repo);
+    const result = host ? await gated(repo, host) : await start(repo);
+    listener.onResult?.(result, ++done, repos.length);
     return result;
   });
 }

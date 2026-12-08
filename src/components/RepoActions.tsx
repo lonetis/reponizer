@@ -186,8 +186,10 @@ function bulkAction(
         (entry): entry is Repo => entry.kind === "repo" && !entry.error && !entry.project && select(entry),
       );
       if (repos.length === 0) return "Nothing to do";
-      const results = await runOnRepos(repos, op, getConfig().networkConcurrency, (done, total) => {
-        toast.message = `${done}/${total}`;
+      const results = await runOnRepos(repos, op, getConfig().networkConcurrency, {
+        onResult: (_result, done, total) => {
+          toast.message = `${done}/${total}`;
+        },
       });
       await ctl.refreshEntries(repos.map((r) => r.fullPath));
       const { ok, skipped, failed } = summarizeResults(results);
