@@ -6,7 +6,7 @@ import { OFFLOAD_FILE } from "./scan";
 import { isClean } from "./status";
 import type { Protocol, Repo } from "./types";
 import { buildRemoteUrl, coerceCloneUrl, parseRemoteUrl, relativePathForUrl } from "./remotes";
-import { errorDetails, errorMessage, mapConcurrent } from "./util";
+import { errorDetails, errorMessage } from "./util";
 
 export interface OpResult {
   fullPath: string;
@@ -93,7 +93,8 @@ function sshHostOf(repo: Repo): string | undefined {
  * SSH agent that asks before it signs (1Password) then asks once per host instead of once per parallel
  * request, and once that request went through, the host's other repos follow in parallel. If the agent
  * refused it, they fail with the same error at once instead of each waiting a minute for an approval
- * nobody gives. A skipped repo never reached the host, so the next one takes its place.
+ * nobody gives. A skipped repo never reached the host, so the next one takes its place. While a host's
+ * first request runs, its other repos stay queued and the free slots take repos of other hosts.
  */
 export async function runOnRepos(
   repos: Repo[],
@@ -101,59 +102,77 @@ export async function runOnRepos(
   concurrency: number,
   listener: RunListener = {},
 ): Promise<OpResult[]> {
-  let done = 0;
-  const hosts = new Map<string, { probe?: Promise<OpResult>; settled?: OpResult }>();
+  const results = new Array<OpResult>(repos.length);
+  const queue = repos.map((repo, index) => ({ repo, index, host: sshHostOf(repo) }));
+  const hosts = new Map<string, { probing: boolean; settled?: OpResult }>();
   const slowHosts = new Set<string>();
-  const reportSlowHosts = () => listener.onSlowSshHosts?.([...slowHosts]);
+  let done = 0;
+  let probeEnded = signal();
 
   const start = (repo: Repo) => {
     listener.onStart?.(repo);
     return op(repo);
   };
+  /** The next repo that may run now: one without SSH, or whose host isn't waiting for its first request. */
+  const take = () => {
+    const position = queue.findIndex((item) => !item.host || !hosts.get(item.host)?.probing);
+    return position === -1 ? undefined : queue.splice(position, 1)[0];
+  };
   const probe = async (repo: Repo, host: string) => {
+    const state = { probing: true };
+    hosts.set(host, state);
     const timer = setTimeout(() => {
       slowHosts.add(host);
-      reportSlowHosts();
+      listener.onSlowSshHosts?.([...slowHosts]);
     }, SLOW_SSH_MS);
     try {
-      return await start(repo);
+      const result = await start(repo);
+      hosts.set(host, { probing: false, settled: result.skipped ? undefined : result });
+      return result;
     } finally {
       clearTimeout(timer);
-      if (slowHosts.delete(host)) reportSlowHosts();
+      if (slowHosts.delete(host)) listener.onSlowSshHosts?.([...slowHosts]);
+      probeEnded.resolve();
+      probeEnded = signal();
     }
   };
-  const gated = async (repo: Repo, host: string): Promise<OpResult> => {
-    const state = hosts.get(host) ?? {};
-    hosts.set(host, state);
-    for (;;) {
-      if (state.settled?.sshAgentRefused) {
-        const { error, details } = state.settled;
-        return {
-          fullPath: repo.fullPath,
-          relativePath: repo.relativePath,
-          ok: false,
-          error,
-          details,
-          sshAgentRefused: true,
-        };
-      }
-      if (state.settled) return start(repo);
-      if (!state.probe) break;
-      await state.probe;
+  const runItem = async ({ repo, host }: (typeof queue)[number]): Promise<OpResult> => {
+    if (!host) return start(repo);
+    const settled = hosts.get(host)?.settled;
+    if (settled?.sshAgentRefused) {
+      const { error, details } = settled;
+      return {
+        fullPath: repo.fullPath,
+        relativePath: repo.relativePath,
+        ok: false,
+        error,
+        details,
+        sshAgentRefused: true,
+      };
     }
-    state.probe = probe(repo, host);
-    const result = await state.probe;
-    state.probe = undefined;
-    if (!result.skipped) state.settled = result;
-    return result;
+    return settled ? start(repo) : probe(repo, host);
   };
 
-  return mapConcurrent(repos, concurrency, async (repo) => {
-    const host = sshHostOf(repo);
-    const result = host ? await gated(repo, host) : await start(repo);
-    listener.onResult?.(result, ++done, repos.length);
-    return result;
-  });
+  const worker = async () => {
+    while (queue.length > 0) {
+      const item = take();
+      if (!item) {
+        // Everything left waits for a host's first request, which another slot is running.
+        await probeEnded.promise;
+        continue;
+      }
+      results[item.index] = await runItem(item);
+      listener.onResult?.(results[item.index], ++done, repos.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, repos.length)) }, worker));
+  return results;
+}
+
+function signal(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = () => {};
+  const promise = new Promise<void>((settle) => (resolve = settle));
+  return { promise, resolve };
 }
 
 export function summarizeResults(results: OpResult[]): { ok: number; skipped: number; failed: OpResult[] } {
