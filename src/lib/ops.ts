@@ -32,11 +32,26 @@ function failed(base: Pick<OpResult, "fullPath" | "relativePath">, error: unknow
 
 const NETWORK_TIMEOUT = 120_000;
 
+/**
+ * Runs a network git call again once when the server dropped the SSH connection before anything
+ * happened (`GitError.connectionDropped`), after a random pause, so the retries of a bulk run don't
+ * arrive at once again.
+ */
+async function retryDroppedConnection(cwd: string, args: string[]): Promise<void> {
+  try {
+    await git(cwd, args, { timeoutMs: NETWORK_TIMEOUT });
+  } catch (error) {
+    if (!(error instanceof GitError) || !error.connectionDropped) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 1_000 + Math.random() * 2_000));
+    await git(cwd, args, { timeoutMs: NETWORK_TIMEOUT });
+  }
+}
+
 export async function fetchRepo(repo: Repo): Promise<OpResult> {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
   if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
   try {
-    await git(repo.fullPath, ["fetch", "--all", "--prune"], { timeoutMs: NETWORK_TIMEOUT });
+    await retryDroppedConnection(repo.fullPath, ["fetch", "--all", "--prune"]);
     return { ...base, ok: true };
   } catch (error) {
     return failed(base, error);
@@ -53,7 +68,7 @@ export async function pullRepo(repo: Repo): Promise<OpResult> {
   if (repo.status.conflicted > 0) return { ...base, ok: true, skipped: "merge conflicts" };
   if (!isClean(repo.status)) return { ...base, ok: true, skipped: "uncommitted changes" };
   try {
-    await git(repo.fullPath, ["pull", "--ff-only"], { timeoutMs: NETWORK_TIMEOUT });
+    await retryDroppedConnection(repo.fullPath, ["pull", "--ff-only"]);
     return { ...base, ok: true };
   } catch (error) {
     return failed(base, error);

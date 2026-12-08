@@ -50,7 +50,9 @@ src/
                         1Password SSH agent fallback, timeouts, GitError with stderr,
                         `-c log.showSignature=false` (user config would put signature checks into parsed stdout);
                         an SSH agent that didn't sign (`GitError.sshAgentRefused`) becomes the reason, with
-                        the 1Password approval hint, instead of git's "Could not read from remote repository"
+                        the 1Password approval hint, instead of git's "Could not read from remote repository";
+                        otherwise ssh's line before that one names the cause. `GitError.connectionDropped`
+                        (reset during the key exchange, sshd's MaxStartups) lets fetch/pull retry once
     scan.ts             Directory walk: finds .git dirs and offload placeholders (skipping the projects
                         folder); findProjectDirs lists the projects folder one level deep
     status.ts           Parser for `git status --porcelain=v2 --branch`

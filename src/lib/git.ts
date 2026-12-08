@@ -52,6 +52,14 @@ export class GitError extends Error {
   get sshAgentRefused(): boolean {
     return sshAgentRefusal(this.stderr) !== undefined;
   }
+
+  /**
+   * The server dropped the SSH connection during the key exchange, before anything else happened: sshd
+   * does that to connections beyond its MaxStartups, e.g. when a bulk run opens several at once.
+   */
+  get connectionDropped(): boolean {
+    return /kex_exchange_identification: /.test(this.stderr);
+  }
 }
 
 /**
@@ -93,7 +101,8 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
  * The line of stderr that explains a failure. Commands like clone print progress ("Cloning
  * into …") to stderr before the actual error, so the first line is often just noise: prefer
  * the last `fatal:`/`error:` line, else the last non-empty one. An SSH agent that didn't sign
- * comes first, since git's own line for it only says the remote couldn't be read.
+ * comes first, and when git only says that the remote couldn't be read, ssh's line before it
+ * names the cause (connection reset, permission denied, repository not found).
  */
 function stderrReason(stderr: string): string | undefined {
   const refusal = sshAgentRefusal(stderr);
@@ -102,7 +111,12 @@ function stderrReason(stderr: string): string | undefined {
     .split(/[\r\n]+/)
     .map((line) => line.trim())
     .filter(Boolean);
-  return lines.findLast((line) => /^(fatal|error):/i.test(line)) ?? lines.at(-1);
+  const failure = lines.findLast((line) => /^(fatal|error):/i.test(line));
+  if (failure && /^fatal: Could not read from remote repository/i.test(failure)) {
+    const cause = lines.slice(0, lines.lastIndexOf(failure)).at(-1);
+    if (cause) return cause;
+  }
+  return failure ?? lines.at(-1);
 }
 
 /** Run an arbitrary command with the same environment fixes as git. */
