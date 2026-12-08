@@ -4,7 +4,7 @@ Reponizer keeps a large, structured git repository folder organized. It works wi
 
 ## Features
 
-- **Hierarchical overview** — all repositories grouped by host and owner, instantly searchable; or sorted by last activity, name, or size from the filter dropdown (`⌥⌘S`)
+- **Hierarchical overview** — all repositories grouped by host and owner, instantly searchable with the best matches first; or sorted by last activity, name, or size from the filter dropdown (`⌥⌘S`)
 - **Repo status at a glance** — branch, ahead/behind counts, uncommitted changes, merge conflicts, stashes, and size on disk
 - **Remote auditing** — flags repos whose `origin` does not match their location (and repos without any remote), with one-key auto-fix, folder relocation, and duplicate detection
 - **Remote management** — add, edit, rename, and delete remotes; switch any remote between SSH and HTTPS
@@ -15,7 +15,7 @@ Reponizer keeps a large, structured git repository folder organized. It works wi
 - **Create repositories** — set up a new repository as an empty local copy in the right folder, with `origin` already pointing at it (`⌘N` in the list, or the *Create Repository* command); hosts you list under *Push-to-Create Hosts* create them on the first push, anywhere else you create the empty repository on its website and push with *Publish Branch*, and on GitHub you can opt in to the GitHub CLI instead
 - **Projects** *(optional)* — keep work in progress that is on no host in a projects folder next to your repositories: every folder in it is one project, with or without git. Projects show up in the same list with a “project” tag and their own filter; *Create Repository* makes new ones, *Initialize Git Repository* adds git to one, and once a project has an origin, *Relocate Folder to Match Origin* moves it among your repositories
 - **Clone into structure** — paste any git URL (or a bare `github.com/owner/repo` path) and it lands in the right folder, keeping the protocol you pasted; you can also clone straight into a fork of your own
-- **Fetch / Pull everything** — bulk fetch and safe fast-forward pulls with progress and a failure report, optionally once a day in the background
+- **Fetch / Pull everything** — bulk fetch and safe fast-forward pulls that run in the background, with live progress on top of Search Repositories, failed repositories flagged (and listed by the *Sync Failures* filter) until they succeed, optionally once a day
 - **Publish Branch** — push a branch that has never been pushed to `origin` and track it from then on
 - **Offload local copies** — verify a repo is fully pushed, then free its disk space while keeping a placeholder; re-download it anytime
 - **Export / import** — mirror your repository list across machines via a JSON file or the Raycast-synced snapshot
@@ -72,6 +72,7 @@ Reponizer works out of the box if your repositories live in `~/repos` in a `host
 
 ## Troubleshooting
 
+- **SSH requests wait for 1Password**: 1Password shows no dialog when Raycast or Tinycast asks for an SSH key; it only marks its menu bar icon, where you approve the request, and gives up after a minute. Fetch All and Pull All send one request to each host first and say so while they wait; approving it lets the host's other repositories through.
 - **SSH authentication fails when fetching or cloning**: Raycast does not inherit your shell environment. Reponizer automatically falls back to the 1Password SSH agent socket if `SSH_AUTH_SOCK` is unset; for other agent setups, configure the agent in `~/.ssh/config` (e.g. via `IdentityAgent`).
 - **Repos are missing from the list**: they may be deeper than the configured scan depth, or inside a hidden folder — both are skipped. Folders without git only show up as projects, directly inside the projects folder.
 

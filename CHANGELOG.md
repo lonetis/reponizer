@@ -1,5 +1,16 @@
 # Reponizer Changelog
 
+## [Sync Progress] - {PR_MERGE_DATE}
+
+- A fetch or pull that fails because the SSH agent didn't sign now says so, instead of git's "Could not read from remote repository": 1Password, for one, only flags its menu bar icon when Raycast or Tinycast asks for a key, and gives up after a minute unless you approve the request there
+- Fetch All and Pull All first send one request to each SSH host and only then the rest, so an SSH agent that asks before signing asks once per host instead of once per repository; when the request isn't approved, the host's other repositories fail right away with the same reason instead of each waiting a minute. A repository counts every remote it reaches over SSH, such as the GitLab mirror of an Overleaf project, and while one host waits, the others go on
+- Search ranks its results itself: a repository whose name matches comes first (exactly, at its start, at the start of a word, anywhere), then matches of the host or owner, then of the path; every word must match. Before, Tinycast could list a loose match from an earlier section first ("home" showed depot_tools above homelab)
+- A fetch or pull whose SSH connection the server dropped right away (as servers do when many connections arrive at once) is tried up to twice more, and a failed one names ssh's reason — connection reset, permission denied, repository not found — instead of "Could not read from remote repository"
+- Fetch All and Pull All run in the background, also when started from Search Repositories, and every git call runs in a process of its own, so a run goes on when the launcher hides (as it does while you approve an SSH request in 1Password's menu bar), when you open another command, and past Tinycast's minute for background commands
+- Search Repositories shows the current run on top — how far it got, which repositories it works on, and a reminder to approve SSH in 1Password's menu bar when a host keeps it waiting — and then its outcome, with Show Failures, Copy Failures and a rerun
+- Repositories whose last fetch or pull failed carry a red tag with the reason, also in their details, until a fetch or pull succeeds; the new "Sync Failures" filter lists them, and they count as needing attention in the menu bar
+- The toast of Fetch All and Pull All carries the progress and the outcome in its title ("Fetching 34 of 109 · 2 failed", "Fetch failed for 2 of 109 repositories"), for launchers that show only the title, and its Show Failures action opens the list on the failed repositories
+
 ## [Projects] - {PR_MERGE_DATE}
 
 - Projects: work in progress that lives on no host, in a projects folder next to your repositories (`~/projects` by default). Every folder in it is one project — a git repository without a remote, or a plain folder without git. Off by default: tick "Show projects next to repositories" in the preferences to turn them on

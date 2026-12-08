@@ -34,6 +34,7 @@ import {
   runOnRepos,
   summarizeResults,
 } from "../lib/ops";
+import { isRunning, launchSync, readSyncRun, recordSyncResults, SYNC_WORDS, type SyncOp } from "../lib/syncState";
 import {
   convertProtocol,
   expectedOriginFor,
@@ -173,6 +174,30 @@ function CopyActions({ entry, showDetail, setShowDetail, sortOrder, setSortOrder
   );
 }
 
+/**
+ * Fetch All and Pull All run in their own command in the background, so they go on when the launcher
+ * hides (as it does while an SSH request is approved in 1Password's menu bar); the list shows their
+ * progress on top.
+ */
+function startSync(op: SyncOp) {
+  return async () => {
+    const { title } = SYNC_WORDS[op];
+    if (isRunning(readSyncRun())) {
+      await showToast({ style: Toast.Style.Failure, title: "Fetch All or Pull All Is Already Running" });
+      return;
+    }
+    try {
+      await launchSync(op);
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: `Could Not Start ${title} All`,
+        message: errorMessage(error),
+      });
+    }
+  };
+}
+
 /** Run `op` across every healthy repo the selector keeps (projects are local work, never synced), with a progress toast and one refresh. */
 function bulkAction(
   ctl: RepoIndexController,
@@ -186,8 +211,10 @@ function bulkAction(
         (entry): entry is Repo => entry.kind === "repo" && !entry.error && !entry.project && select(entry),
       );
       if (repos.length === 0) return "Nothing to do";
-      const results = await runOnRepos(repos, op, getConfig().networkConcurrency, (done, total) => {
-        toast.message = `${done}/${total}`;
+      const results = await runOnRepos(repos, op, getConfig().networkConcurrency, {
+        onResult: (_result, done, total) => {
+          toast.message = `${done}/${total}`;
+        },
       });
       await ctl.refreshEntries(repos.map((r) => r.fullPath));
       const { ok, skipped, failed } = summarizeResults(results);
@@ -226,6 +253,7 @@ function SyncActions({ entry, ctl }: ActionContext) {
   const fetchOne = () =>
     withToast(`Fetching ${repo.name}…`, async () => {
       const result = await fetchRepo(repo);
+      recordSyncResults("fetch", [result]);
       if (!result.ok) throw new Error(result.error);
       await ctl.reconcile(repo.fullPath);
       return result.skipped ? `Skipped: ${result.skipped}` : "Fetched";
@@ -234,6 +262,7 @@ function SyncActions({ entry, ctl }: ActionContext) {
   const pullOne = () =>
     withToast(`Pulling ${repo.name}…`, async () => {
       const result = await pullRepo(repo);
+      recordSyncResults("pull", [result]);
       if (!result.ok) throw new Error(result.error);
       await ctl.reconcile(repo.fullPath);
       return result.skipped ? `Skipped: ${result.skipped}` : "Pulled (fast-forward)";
@@ -268,13 +297,13 @@ function SyncActions({ entry, ctl }: ActionContext) {
         title="Fetch All"
         icon={Icon.ArrowDown}
         shortcut={{ modifiers: ["opt", "shift"], key: "f" }}
-        onAction={bulkAction(ctl, "Fetching all repositories…", fetchRepo)}
+        onAction={startSync("fetch")}
       />
       <Action
         title="Pull All"
         icon={Icon.Download}
         shortcut={{ modifiers: ["opt", "shift"], key: "p" }}
-        onAction={bulkAction(ctl, "Pulling all repositories…", pullRepo)}
+        onAction={startSync("pull")}
       />
     </ActionPanel.Section>
   );

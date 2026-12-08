@@ -4,6 +4,7 @@ import { protocolOf } from "../lib/remotes";
 import type { SortOrder } from "../lib/sorting";
 import { lastActivityOf } from "../lib/sorting";
 import { totalChanges } from "../lib/status";
+import { SYNC_WORDS, type SyncFailure } from "../lib/syncState";
 import type { ForkInfo, OffloadedRepo, PlainFolder, RemoteCheckState, Repo, RepoEntry } from "../lib/types";
 import { formatBytes, relativeTime, tildify } from "../lib/util";
 import type { RepoIndexController } from "../hooks/useRepoIndex";
@@ -120,7 +121,7 @@ function forkUpstreamText(fork: ForkInfo): string {
   return `${fork.ref} · ${fork.ahead} ahead · ${fork.behind} behind`;
 }
 
-function RepoDetail({ entry }: { entry: RepoEntry }) {
+function RepoDetail({ entry, syncFailure }: { entry: RepoEntry; syncFailure?: SyncFailure }) {
   const Meta = List.Item.Detail.Metadata;
   if (entry.kind === "offloaded") {
     return (
@@ -196,6 +197,15 @@ function RepoDetail({ entry }: { entry: RepoEntry }) {
               {status.stashes > 0 && <Meta.Label title="Stashes" text={String(status.stashes)} />}
             </>
           )}
+          {syncFailure && (
+            <Meta.Label
+              title={`Last ${SYNC_WORDS[syncFailure.op].title}`}
+              text={{
+                value: `failed ${relativeTime(new Date(syncFailure.at).toISOString())}: ${syncFailure.error}`,
+                color: Color.Red,
+              }}
+            />
+          )}
           <Meta.Label title="Size" text={entry.sizeBytes !== undefined ? formatBytes(entry.sizeBytes) : "—"} />
           {entry.lastCommitAt && <Meta.Label title="Last Commit" text={relativeTime(entry.lastCommitAt)} />}
           {entry.headMovedAt && <Meta.Label title="HEAD Moved" text={relativeTime(entry.headMovedAt)} />}
@@ -228,6 +238,12 @@ function RepoDetail({ entry }: { entry: RepoEntry }) {
   );
 }
 
+/** First in line: a failed fetch or pull is what the "Sync Failures" filter and the progress row point at. */
+function syncFailureAccessory(failure: SyncFailure): List.Item.Accessory {
+  const { title } = SYNC_WORDS[failure.op];
+  return { tag: { value: `${title} Failed`, color: Color.Red }, tooltip: failure.error };
+}
+
 /** Leading accessory for the "Last Activity" order, so the order explains itself. */
 function activityAccessory(entry: RepoEntry): List.Item.Accessory {
   const activity = lastActivityOf(entry);
@@ -245,14 +261,20 @@ function activityAccessory(entry: RepoEntry): List.Item.Accessory {
 
 export function RepoListItem(props: {
   entry: RepoEntry;
+  /** The entry's last fetch or pull, when it failed. */
+  syncFailure?: SyncFailure;
+  /** Listed without its host/owner section (search results, flat orders), so the group moves next to the name. */
+  flat: boolean;
   ctl: RepoIndexController;
   showDetail: boolean;
   setShowDetail: (value: boolean) => void;
   sortOrder: SortOrder;
   setSortOrder: (order: SortOrder) => void;
 }) {
-  const { entry, ctl, showDetail, sortOrder } = props;
-  const accessories = entryAccessories(entry);
+  const { entry, syncFailure, flat, ctl, showDetail, sortOrder } = props;
+  const accessories = syncFailure
+    ? [syncFailureAccessory(syncFailure), ...entryAccessories(entry)]
+    : entryAccessories(entry);
   const icon =
     entry.kind === "offloaded"
       ? { source: Icon.Cloud, tintColor: Color.Blue }
@@ -267,13 +289,11 @@ export function RepoListItem(props: {
       id={entry.fullPath}
       icon={icon}
       title={entry.name}
-      // A flat order drops the host/owner sections, so the group moves next to the name.
-      subtitle={sortOrder === "path" ? undefined : entry.group}
-      keywords={entry.project ? [entry.name, "project"] : entry.relativePath.split("/")}
+      subtitle={flat ? entry.group : undefined}
       accessories={
         showDetail ? undefined : sortOrder === "activity" ? [activityAccessory(entry), ...accessories] : accessories
       }
-      detail={showDetail ? <RepoDetail entry={entry} /> : undefined}
+      detail={showDetail ? <RepoDetail entry={entry} syncFailure={syncFailure} /> : undefined}
       actions={<RepoActions {...props} ctl={ctl} />}
     />
   );

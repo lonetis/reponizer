@@ -1,101 +1,125 @@
-import { Clipboard, LaunchType, Toast, environment, showToast, updateCommandMetadata } from "@raycast/api";
-import { readCachedIndex, rebuildIndex, refreshRepoEntries } from "./cache";
-import { getConfig } from "./config";
-import { failureReport, OpResult, runOnRepos, summarizeResults } from "./ops";
-import type { Repo } from "./types";
-import { errorMessage } from "./util";
-
-type Summary = ReturnType<typeof summarizeResults>;
+import { Clipboard, environment, launchCommand, LaunchType, showToast, Toast } from "@raycast/api";
+import { isInterrupted, isRunning, launchSync, readSyncRun, SYNC_WORDS, SyncOp, SyncRun } from "./syncState";
+import { runSegment } from "./syncRunner";
+import { errorMessage, pluralize } from "./util";
 
 /**
- * Runs `op` on every healthy repo of the cached index (scanning first without one), then refreshes their
- * entries. Projects are local work, so bulk syncs leave them out.
+ * The three sync commands. The run itself always happens in background launches (`syncRunner`), which
+ * no other command or hidden window can end; a command the user started launches it and follows it
+ * (`followRun`). Search Repositories launches it directly and shows the progress itself.
  */
-async function runOnAllRepos(
-  op: (repo: Repo) => Promise<OpResult>,
-  onProgress: (message: string) => void,
-): Promise<Summary> {
-  const config = getConfig();
-  let index = readCachedIndex(config.root);
-  if (!index) {
-    onProgress("Scanning repositories…");
-    index = await rebuildIndex(config.root, config.maxDepth, config.defaultProtocol);
+export async function runSyncCommand(op: SyncOp, options: { command: string; scheduled?: boolean }): Promise<void> {
+  if (environment.launchType === LaunchType.Background) {
+    await runSegment(op, options);
+  } else {
+    await followRun(op);
   }
-  const repos = index.entries.filter((e): e is Repo => e.kind === "repo" && !e.error && !e.project);
-  const results = await runOnRepos(repos, op, config.networkConcurrency, (done, total) => {
-    onProgress(`${done}/${total}`);
-  });
-  onProgress("Refreshing status…");
-  await refreshRepoEntries(
-    index,
-    repos.map((r) => r.fullPath),
-    config.defaultProtocol,
-  );
-  return summarizeResults(results);
 }
 
-/** Shared driver for the Fetch All / Pull All no-view commands. */
-export async function runBulkCommand(
-  verb: string,
-  op: (repo: Repo) => Promise<OpResult>,
-): Promise<Summary | undefined> {
-  const toast = await showToast({ style: Toast.Style.Animated, title: `${verb} all repositories…` });
-  try {
-    const summary = await runOnAllRepos(op, (message) => {
-      toast.message = message;
-    });
-    const { ok, skipped, failed } = summary;
-    if (failed.length > 0) {
-      toast.style = Toast.Style.Failure;
-      toast.title = `${verb} finished with failures`;
-      toast.message = `${ok} ok · ${skipped} skipped · ${failed.length} failed`;
-      toast.primaryAction = {
-        title: "Copy Failures",
-        onAction: () => Clipboard.copy(failureReport(failed)),
-      };
-    } else {
-      toast.style = Toast.Style.Success;
-      toast.title = `${verb} finished`;
-      toast.message = `${ok} ok · ${skipped} skipped`;
-    }
-    return summary;
-  } catch (error) {
+/** How often the following command reads the run, and how long a launched run may take to appear. */
+const FOLLOW_INTERVAL_MS = 500;
+const START_TIMEOUT_MS = 10_000;
+
+/**
+ * Starts the run in the background, unless the same operation already runs, and mirrors its progress and
+ * outcome in a toast's title, since a launcher may show only the title (Tinycast's ribbon does).
+ */
+async function followRun(op: SyncOp): Promise<void> {
+  const words = SYNC_WORDS[op];
+  const toast = await showToast({ style: Toast.Style.Animated, title: `${words.doing}…` });
+  let run = readSyncRun();
+  if (run && isRunning(run) && run.op !== op) {
     toast.style = Toast.Style.Failure;
-    toast.title = `${verb} failed`;
-    toast.message = errorMessage(error);
-    return undefined;
-  }
-}
-
-/**
- * Driver for a bulk command that also runs on its manifest `interval`. A background run shows nothing
- * (no toast, HUD, or alert fires on a timer): it reports through the command's subtitle and throws on
- * failures, so the launcher marks the command with the error. A manual run behaves like
- * `runBulkCommand` and records its outcome in the subtitle too.
- */
-export async function runScheduledBulkCommand(verb: string, op: (repo: Repo) => Promise<OpResult>): Promise<void> {
-  if (environment.launchType !== LaunchType.Background) {
-    const summary = await runBulkCommand(verb, op);
-    await updateCommandMetadata({ subtitle: lastRunSubtitle(summary) });
+    toast.title = `${SYNC_WORDS[run.op].title} All is running: Search Repositories shows its progress`;
     return;
   }
-  let summary: Summary | undefined;
-  try {
-    summary = await runOnAllRepos(op, () => {});
-  } finally {
-    await updateCommandMetadata({ subtitle: lastRunSubtitle(summary) });
+
+  if (!isRunning(run)) {
+    const launchedAt = Date.now();
+    try {
+      await launchSync(op);
+    } catch (error) {
+      toast.style = Toast.Style.Failure;
+      toast.title = `Could not start ${words.title} All: ${errorMessage(error)}`;
+      return;
+    }
+    run = undefined;
+    while (!run && Date.now() - launchedAt < START_TIMEOUT_MS) {
+      await sleep(FOLLOW_INTERVAL_MS);
+      const latest = readSyncRun();
+      if (latest && latest.startedAt >= launchedAt) run = latest;
+    }
+    if (!run) {
+      toast.style = Toast.Style.Failure;
+      toast.title = `${words.title} All didn't start`;
+      return;
+    }
   }
-  const { failed } = summary;
-  if (failed.length > 0) {
-    throw new Error(
-      `${verb} failed for ${failed.length} ${failed.length === 1 ? "repository" : "repositories"}:\n${failureReport(failed)}`,
-    );
+
+  while (run && isRunning(run)) {
+    toast.title = progressTitle(run);
+    await sleep(FOLLOW_INTERVAL_MS);
+    run = readSyncRun();
+  }
+  if (!run || isInterrupted(run)) {
+    toast.style = Toast.Style.Failure;
+    toast.title = `${words.title} All stopped at ${run?.done ?? 0} of ${run?.total ?? "?"}`;
+    return;
+  }
+  showOutcome(toast, run);
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+export function progressTitle(run: SyncRun): string {
+  const { doing } = SYNC_WORDS[run.op];
+  if (run.slowSshHosts.length > 0) {
+    return `${doing}: approve SSH for ${run.slowSshHosts.join(", ")} in 1Password's menu bar`;
+  }
+  if (run.total === undefined) return `${doing}: scanning repositories…`;
+  const failed = run.failed.length > 0 ? ` · ${run.failed.length} failed` : "";
+  return `${doing} ${run.done} of ${run.total}${failed}`;
+}
+
+/** The outcome in one line: what a launcher that shows only a toast's title still shows. */
+export function outcomeTitle(run: SyncRun): string {
+  const words = SYNC_WORDS[run.op];
+  if (run.error) return `${words.title} All failed: ${run.error}`;
+  const total = run.total ?? 0;
+  if (run.failed.length > 0) {
+    return `${words.title} failed for ${run.failed.length} of ${pluralize(total, "repository", "repositories")}`;
+  }
+  return `${words.done} ${total === 1 ? "1 repository" : `all ${total} repositories`}`;
+}
+
+function showOutcome(toast: Toast, run: SyncRun) {
+  toast.title = outcomeTitle(run);
+  toast.message = run.error ? undefined : outcomeCounts(run);
+  if (run.error || run.failed.length > 0) {
+    toast.style = Toast.Style.Failure;
+    if (run.failed.length > 0) {
+      toast.primaryAction = {
+        title: "Show Failures",
+        onAction: () =>
+          launchCommand({ name: "search-repos", type: LaunchType.UserInitiated, context: { filter: "sync-failed" } }),
+      };
+      toast.secondaryAction = { title: "Copy Failures", onAction: () => Clipboard.copy(failureDetails(run)) };
+    }
+  } else {
+    toast.style = Toast.Style.Success;
   }
 }
 
-function lastRunSubtitle(summary: Summary | undefined): string {
-  const when = new Date().toLocaleString("en-US", { dateStyle: "short", timeStyle: "short" });
-  if (!summary) return `Last run ${when} · failed`;
-  const { ok, skipped, failed } = summary;
-  return `Last run ${when} · ${ok} ok · ${skipped} skipped${failed.length > 0 ? ` · ${failed.length} failed` : ""}`;
+export function outcomeCounts(run: SyncRun): string {
+  const parts = [`${run.ok} ok`];
+  if (run.skipped > 0) parts.push(`${run.skipped} skipped`);
+  if (run.failed.length > 0) parts.push(`${run.failed.length} failed`);
+  return parts.join(" · ");
+}
+
+/** Every failure with git's full output, for the clipboard. */
+export function failureDetails(run: SyncRun): string {
+  return run.failed.map((failure) => `${failure.relativePath}: ${failure.details ?? failure.error}`).join("\n\n");
 }

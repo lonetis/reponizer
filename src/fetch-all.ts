@@ -1,6 +1,6 @@
-import { runBulkCommand } from "./lib/bulkCommand";
-import { fetchRepo } from "./lib/ops";
+import { runSyncCommand } from "./lib/bulkCommand";
 
+/** Fetch All: fetches every repository, in the background when Search Repositories starts it. */
 export default async function Command() {
-  await runBulkCommand("Fetching", fetchRepo);
+  await runSyncCommand("fetch", { command: "fetch-all" });
 }

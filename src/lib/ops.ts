@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getConfig } from "./config";
-import { git } from "./git";
+import { git, GitError } from "./git";
 import { OFFLOAD_FILE } from "./scan";
 import { isClean } from "./status";
 import type { Protocol, Repo } from "./types";
 import { buildRemoteUrl, coerceCloneUrl, parseRemoteUrl, relativePathForUrl } from "./remotes";
-import { errorMessage, mapConcurrent } from "./util";
+import { finishProbe, gateDecision, isProbing, refusedResult, sshHostsOf, startProbe, type HostGate } from "./hostGate";
+import { errorDetails, errorMessage } from "./util";
 
 export interface OpResult {
   fullPath: string;
@@ -14,23 +15,50 @@ export interface OpResult {
   ok: boolean;
   skipped?: string;
   error?: string;
+  /** The error with git's command and full stderr, for "Copy Failures". */
+  details?: string;
+  /** The SSH agent didn't sign: every other request to the same SSH host would wait for the same approval. */
+  sshAgentRefused?: boolean;
 }
 
-const NETWORK_TIMEOUT = 120_000;
+export function failed(base: Pick<OpResult, "fullPath" | "relativePath">, error: unknown): OpResult {
+  return {
+    ...base,
+    ok: false,
+    error: errorMessage(error),
+    details: errorDetails(error),
+    sshAgentRefused: error instanceof GitError && error.sshAgentRefused,
+  };
+}
 
-export async function fetchRepo(repo: Repo): Promise<OpResult> {
+export const NETWORK_TIMEOUT = 120_000;
+
+/** Further attempts of a network git call whose SSH connection the server dropped. */
+export const DROPPED_CONNECTION_RETRIES = 2;
+
+/**
+ * A server that refuses more connections (sshd's MaxStartups) drops them right away. A connection closed
+ * after longer was most likely waiting for the SSH agent's approval, which a retry would only repeat.
+ */
+export const QUICK_DROP_MS = 10_000;
+
+/** The pause before the next attempt after a dropped connection: random, so retries don't arrive at once. */
+export function droppedConnectionPause(attempt: number): number {
+  return (attempt + 1) * (1_000 + Math.random() * 2_000);
+}
+
+/** git's arguments for Fetch All / Pull All on one repo; pulls are fast-forward only. */
+export const SYNC_ARGS = { fetch: ["fetch", "--all", "--prune"], pull: ["pull", "--ff-only"] } as const;
+
+/** Why a fetch leaves a repo alone, or undefined when it fetches. */
+export function fetchSkip(repo: Repo): OpResult | undefined {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
   if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
-  try {
-    await git(repo.fullPath, ["fetch", "--all", "--prune"], { timeoutMs: NETWORK_TIMEOUT });
-    return { ...base, ok: true };
-  } catch (error) {
-    return { ...base, ok: false, error: errorMessage(error) };
-  }
+  return undefined;
 }
 
-/** Fast-forward pull only; dirty, detached, and upstream-less repos are skipped, never touched. */
-export async function pullRepo(repo: Repo): Promise<OpResult> {
+/** Why a pull leaves a repo alone (dirty, detached, upstream-less, …), or undefined when it pulls. */
+export function pullSkip(repo: Repo): OpResult | undefined {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
   if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
   if (!repo.status) return { ...base, ok: false, error: repo.error ?? "status unknown" };
@@ -38,11 +66,52 @@ export async function pullRepo(repo: Repo): Promise<OpResult> {
   if (!repo.status.upstream) return { ...base, ok: true, skipped: "no upstream" };
   if (repo.status.conflicted > 0) return { ...base, ok: true, skipped: "merge conflicts" };
   if (!isClean(repo.status)) return { ...base, ok: true, skipped: "uncommitted changes" };
+  return undefined;
+}
+
+/**
+ * Runs a fetch or pull again when the server dropped the SSH connection (`GitError.connectionDropped`):
+ * fetching again is harmless, and a fast-forward pull only merges once its fetch got through. Each retry
+ * waits a random, growing pause, so the retries of a bulk run don't arrive at once again.
+ */
+async function retryDroppedConnection(cwd: string, args: string[]): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const started = Date.now();
+    try {
+      await git(cwd, args, { timeoutMs: NETWORK_TIMEOUT });
+      return;
+    } catch (error) {
+      const quickDrop = error instanceof GitError && error.connectionDropped && Date.now() - started < QUICK_DROP_MS;
+      if (attempt >= DROPPED_CONNECTION_RETRIES || !quickDrop) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, droppedConnectionPause(attempt)));
+    }
+  }
+}
+
+export async function fetchRepo(repo: Repo): Promise<OpResult> {
+  const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
+  const skip = fetchSkip(repo);
+  if (skip) return skip;
   try {
-    await git(repo.fullPath, ["pull", "--ff-only"], { timeoutMs: NETWORK_TIMEOUT });
+    await retryDroppedConnection(repo.fullPath, [...SYNC_ARGS.fetch]);
     return { ...base, ok: true };
   } catch (error) {
-    return { ...base, ok: false, error: errorMessage(error) };
+    return failed(base, error);
+  }
+}
+
+/** Fast-forward pull only; dirty, detached, and upstream-less repos are skipped, never touched. */
+export async function pullRepo(repo: Repo): Promise<OpResult> {
+  const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
+  const skip = pullSkip(repo);
+  if (skip) return skip;
+  try {
+    await retryDroppedConnection(repo.fullPath, [...SYNC_ARGS.pull]);
+    return { ...base, ok: true };
+  } catch (error) {
+    return failed(base, error);
   }
 }
 
@@ -56,18 +125,94 @@ export async function publishBranch(fullPath: string): Promise<void> {
   await git(fullPath, ["push", "--set-upstream", "origin", "HEAD"], { timeoutMs: NETWORK_TIMEOUT });
 }
 
+export interface RunListener {
+  onStart?: (repo: Repo) => void;
+  /** `done` counts the repos finished so far, this one included. */
+  onResult?: (result: OpResult, done: number, total: number) => void;
+  /** SSH hosts whose first request has been running a while: maybe it waits for the SSH agent's approval. */
+  onSlowSshHosts?: (hosts: string[]) => void;
+}
+
+/** A first request to an SSH host that takes longer than this may be waiting for the agent's approval. */
+export const SLOW_SSH_MS = 4_000;
+
+/**
+ * Runs `op` on `concurrency` repos at a time, reaching each SSH host with one request first
+ * (`hostGate`). While a host's first request runs, its other repos stay queued and hold no slot: the
+ * slots take the first repo that may run, and only wait when every repo left waits for some host.
+ */
 export async function runOnRepos(
   repos: Repo[],
   op: (repo: Repo) => Promise<OpResult>,
   concurrency: number,
-  onProgress?: (done: number, total: number) => void,
+  listener: RunListener = {},
 ): Promise<OpResult[]> {
+  const results = new Array<OpResult>(repos.length);
+  const queue = repos.map((repo, index) => ({ repo, index, hosts: sshHostsOf(repo) }));
+  const gate: HostGate = {};
+  const slowHosts = new Set<string>();
   let done = 0;
-  return mapConcurrent(repos, concurrency, async (repo) => {
-    const result = await op(repo);
-    onProgress?.(++done, repos.length);
-    return result;
-  });
+  let probeEnded = signal();
+
+  const start = (repo: Repo) => {
+    listener.onStart?.(repo);
+    return op(repo);
+  };
+  /** The first repo that may run, with what it does; several hosts at once only when nothing else could. */
+  const take = () => {
+    for (const allowSeveral of [false, !isProbing(gate)]) {
+      const position = queue.findIndex((item) => gateDecision(gate, item.hosts, allowSeveral).kind !== "wait");
+      if (position !== -1) {
+        const [item] = queue.splice(position, 1);
+        return { ...item, decision: gateDecision(gate, item.hosts, allowSeveral) };
+      }
+    }
+    return undefined;
+  };
+  const probe = async (repo: Repo, hosts: string[]) => {
+    startProbe(gate, hosts);
+    const timer = setTimeout(() => {
+      hosts.forEach((host) => slowHosts.add(host));
+      listener.onSlowSshHosts?.([...slowHosts]);
+    }, SLOW_SSH_MS);
+    let result: OpResult | undefined;
+    try {
+      result = await start(repo);
+      return result;
+    } finally {
+      clearTimeout(timer);
+      if (result) finishProbe(gate, hosts, result);
+      else hosts.forEach((host) => delete gate[host]);
+      if (hosts.some((host) => slowHosts.delete(host))) listener.onSlowSshHosts?.([...slowHosts]);
+      probeEnded.resolve();
+      probeEnded = signal();
+    }
+  };
+  const runItem = ({ repo, decision }: NonNullable<ReturnType<typeof take>>): Promise<OpResult> => {
+    if (decision.kind === "refused") return Promise.resolve(refusedResult(repo, decision));
+    return decision.kind === "probe" ? probe(repo, decision.hosts) : start(repo);
+  };
+
+  const worker = async () => {
+    while (queue.length > 0) {
+      const item = take();
+      if (!item) {
+        // Everything left waits for a host's first request, which another slot is running.
+        await probeEnded.promise;
+        continue;
+      }
+      results[item.index] = await runItem(item);
+      listener.onResult?.(results[item.index], ++done, repos.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, repos.length)) }, worker));
+  return results;
+}
+
+function signal(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = () => {};
+  const promise = new Promise<void>((settle) => (resolve = settle));
+  return { promise, resolve };
 }
 
 export function summarizeResults(results: OpResult[]): { ok: number; skipped: number; failed: OpResult[] } {
