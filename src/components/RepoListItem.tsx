@@ -263,13 +263,15 @@ export function RepoListItem(props: {
   entry: RepoEntry;
   /** The entry's last fetch or pull, when it failed. */
   syncFailure?: SyncFailure;
+  /** Listed without its host/owner section (search results, flat orders), so the group moves next to the name. */
+  flat: boolean;
   ctl: RepoIndexController;
   showDetail: boolean;
   setShowDetail: (value: boolean) => void;
   sortOrder: SortOrder;
   setSortOrder: (order: SortOrder) => void;
 }) {
-  const { entry, syncFailure, ctl, showDetail, sortOrder } = props;
+  const { entry, syncFailure, flat, ctl, showDetail, sortOrder } = props;
   const accessories = syncFailure
     ? [syncFailureAccessory(syncFailure), ...entryAccessories(entry)]
     : entryAccessories(entry);
@@ -287,9 +289,7 @@ export function RepoListItem(props: {
       id={entry.fullPath}
       icon={icon}
       title={entry.name}
-      // A flat order drops the host/owner sections, so the group moves next to the name.
-      subtitle={sortOrder === "path" ? undefined : entry.group}
-      keywords={entry.project ? [entry.name, "project"] : entry.relativePath.split("/")}
+      subtitle={flat ? entry.group : undefined}
       accessories={
         showDetail ? undefined : sortOrder === "activity" ? [activityAccessory(entry), ...accessories] : accessories
       }

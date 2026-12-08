@@ -11,6 +11,7 @@ import { PROJECTS_GROUP } from "./lib/inspect";
 import type { SortOrder } from "./lib/sorting";
 import { isSortOrder, SORT_ORDERS, sortEntries } from "./lib/sorting";
 import type { RepoEntry } from "./lib/types";
+import { searchEntries } from "./lib/search";
 import { isRunning } from "./lib/syncState";
 import { pluralize } from "./lib/util";
 
@@ -123,6 +124,8 @@ type LaunchContext = { filter?: Filter };
 export default function Command(props: LaunchProps<{ launchContext: LaunchContext }>) {
   const ctl = useRepoIndex();
   const sync = useSyncState();
+  const [searchText, setSearchText] = useState("");
+  const query = searchText.trim();
   const showProjects = useRef(!!getConfig().projectsRoot).current;
   const [storedFilter, setStoredFilter] = useState<Filter>(
     () => props.launchContext?.filter ?? (viewCache.get(FILTER_KEY) as Filter) ?? "all",
@@ -161,6 +164,10 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
 
   const sections = useMemo((): Section[] => {
     const filtered = entries.filter((entry) => matchesFilter(entry, filter, sync.failures[entry.fullPath]));
+    if (query) {
+      const matches = searchEntries(filtered, query);
+      return matches.length > 0 ? [{ key: "matches", title: "Best Matches", entries: matches }] : [];
+    }
     if (sortOrder !== "path") {
       if (filtered.length === 0) return [];
       const title = SORT_ORDERS.find((order) => order.value === sortOrder)?.title ?? "";
@@ -183,12 +190,14 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
     // Projects are the work in progress, so they come first.
     if (projects.length === 0) return repoSections;
     return [{ key: "projects", title: PROJECTS_GROUP, entries: projects }, ...repoSections];
-  }, [entries, filter, sortOrder, sync.failures]);
+  }, [entries, filter, sortOrder, sync.failures, query]);
 
   return (
     <List
       isLoading={ctl.isLoading}
       isShowingDetail={showDetail}
+      filtering={false}
+      onSearchTextChange={setSearchText}
       searchBarPlaceholder={showProjects ? "Search repositories and projects…" : "Search repositories…"}
       searchBarAccessory={
         <FilterDropdown
@@ -217,9 +226,13 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
       ) : (
         <List.EmptyView
           icon={Icon.Folder}
-          title={ctl.isLoading ? "Scanning…" : "No Repositories Found"}
+          title={ctl.isLoading ? "Scanning…" : query ? "No Matches" : "No Repositories Found"}
           description={
-            ctl.isLoading ? undefined : "Clone something with the “Clone Repository” command, or check the root folder."
+            ctl.isLoading
+              ? undefined
+              : query
+                ? "No name or path contains every word of the search."
+                : "Clone something with the “Clone Repository” command, or check the root folder."
           }
           actions={
             <ActionPanel>
@@ -228,7 +241,7 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
           }
         />
       )}
-      <SyncProgressSection sync={sync} showFailures={() => setFilter("sync-failed")} />
+      {!query && <SyncProgressSection sync={sync} showFailures={() => setFilter("sync-failed")} />}
       {sections.map((section) => (
         <List.Section key={section.key} title={section.title} subtitle={sectionSubtitle(section.entries)}>
           {section.entries.map((entry) => (
@@ -236,6 +249,7 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
               key={entry.fullPath}
               entry={entry}
               syncFailure={sync.failures[entry.fullPath]}
+              flat={!!query || sortOrder !== "path"}
               ctl={ctl}
               showDetail={showDetail}
               setShowDetail={setShowDetail}
