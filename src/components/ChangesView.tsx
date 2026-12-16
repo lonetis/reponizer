@@ -197,7 +197,9 @@ export function ChangesView({ repo, onChanged }: { repo: Repo; onChanged: () => 
         <ActionPanel title={name}>
           <ActionPanel.Section>
             <Action
-              title="Ignore in This Repo"
+              // The target in the title, in words Raycast's title-case lint rule leaves alone: its autofix turned
+              // ".gitignore" into ".Gitignore".
+              title="Ignore in This Repo (Git Exclude)"
               icon={Icon.EyeDisabled}
               onAction={() =>
                 act(
@@ -208,7 +210,7 @@ export function ChangesView({ repo, onChanged }: { repo: Repo; onChanged: () => 
             />
             {open}
             <Action
-              title="Add to .Gitignore"
+              title="Add to Gitignore (Shared)"
               icon={Icon.Document}
               onAction={() =>
                 act(

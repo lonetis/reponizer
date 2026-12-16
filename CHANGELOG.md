@@ -3,7 +3,7 @@
 ## [Review Changes] - {PR_MERGE_DATE}
 
 - The detail panel (`⌘I`) lists a repository's changed and untracked files with their age
-- Review Changes (`⌘⇧E`): every changed and untracked file with what to do about it — Show Diff, Discard Changes (a copy of the file goes to the Trash), Ignore in This Repo (`.git/info/exclude`), Add to .gitignore, Move to Trash — plus Stash All (Including Untracked) and your git tool
+- Review Changes (`⌘⇧E`): every changed and untracked file with what to do about it — Show Diff, Discard Changes (a copy of the file goes to the Trash), Ignore in This Repo (Git Exclude: `.git/info/exclude`, this clone only), Add to Gitignore (Shared: the repository's `.gitignore`), Move to Trash — plus Stash All (Including Untracked) and your git tool
 - The Offload confirmation names files git ignores, such as an `.env`: the safety check can't judge them, and they go to the Trash with the working copy
 
 ## [Git Tool] - {PR_MERGE_DATE}
