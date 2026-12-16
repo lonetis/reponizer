@@ -1,5 +1,9 @@
 # Reponizer Changelog
 
+## [Git Executable] - {PR_MERGE_DATE}
+
+- New "Git Executable" preference: the program Reponizer runs as git, such as your own wrapper that runs git in a sandbox. It starts in the repository's folder (a clone in its new, still empty folder), and `REPONIZER_GIT_ACCESS` tells it whether the call needs the network (`network` for fetch, pull, push, clone and ls-remote, else `local`), so a wrapper can keep scans offline and confined to one repository
+
 ## [Git Tool] - {PR_MERGE_DATE}
 
 - New "Git Tool" preference: a terminal git tool such as `lazygit`, `gitui` or `tig status`, opened on the repository with `⌘⇧T` in your terminal (Terminal, iTerm2, Ghostty, kitty, Alacritty or WezTerm). It runs through your login shell, so your PATH and aliases apply, and the shell stays open in the folder when the tool quits or can't be found

@@ -1,6 +1,5 @@
-import os from "node:os";
 import { getHostRules, isSafePathSegments } from "./config";
-import { git, GitError, run } from "./git";
+import { GitError, gitOutsideRepo, run } from "./git";
 import { parseRemoteUrl } from "./remotes";
 import type { Visibility } from "./types";
 import { errorMessage } from "./util";
@@ -113,7 +112,7 @@ export async function remoteState(url: string): Promise<RemoteState> {
   try {
     // Not from the repos root: before the first repository exists that folder may not, and a lookup
     // that fails for that reason would count as "missing" and skip the check.
-    refs = await git(os.tmpdir(), ["ls-remote", "--", url], { timeoutMs: NETWORK_TIMEOUT });
+    refs = await gitOutsideRepo(["ls-remote", "--", url], { timeoutMs: NETWORK_TIMEOUT });
   } catch {
     return "missing";
   }

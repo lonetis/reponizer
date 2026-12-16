@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import type { Config } from "./config";
-import { git } from "./git";
+import { git, gitClone } from "./git";
 import {
   createGitHubRepo,
   creationMethodFor,
@@ -424,11 +423,8 @@ export async function executeFork(
   const branch = repo.status && !repo.status.detached ? repo.status.branch : undefined;
 
   if (plan.keepOriginal) {
-    await fs.mkdir(path.dirname(plan.targetDestination), { recursive: true });
     try {
-      await git(path.dirname(plan.targetDestination), ["clone", "--", repo.fullPath, plan.targetDestination], {
-        timeoutMs: CLONE_TIMEOUT,
-      });
+      await gitClone(repo.fullPath, plan.targetDestination, { timeoutMs: CLONE_TIMEOUT });
     } catch (error) {
       await discardCopy(config.root, plan.targetDestination);
       throw error;

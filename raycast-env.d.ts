@@ -24,6 +24,8 @@ type ExtensionPreferences = {
   "hostOnlyHosts"?: string,
   /** Push-to-Create Hosts - Comma-separated hosts (alias or real host) that create a repository when the first push arrives, e.g. “gitlab.com”. New repositories and forks there are pushed right away; on other hosts you create them on the website first. GitHub creates nothing on push; tick “GitHub CLI” in the form instead. */
   "pushToCreateHosts"?: string,
+  /** Git Executable - Absolute path of the program Reponizer runs as git, e.g. a wrapper that runs git in a sandbox. It is started in the repository's folder, with REPONIZER_GIT_ACCESS set to “network” for fetch, pull, push, clone and ls-remote and to “local” otherwise. Empty: git. */
+  "gitExecutable"?: string,
   /** Upstream Remote - Name of the remote that marks a repository as a fork and is used by “Sync from Upstream”. */
   "upstreamRemoteName": string,
   /** Default Namespaces - Comma-separated host=namespace pairs preselected when forking or creating a repository, e.g. “gitlab.com=me/subgroup, github.com=MyUser”. Switching the host in a form picks that host’s namespace; hosts without an entry start empty. */

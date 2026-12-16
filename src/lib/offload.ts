@@ -1,7 +1,7 @@
 import { trash } from "@raycast/api";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { git } from "./git";
+import { git, gitClone } from "./git";
 import { parseRemoteLines } from "./inspect";
 import { parseRemoteUrl } from "./remotes";
 import { OFFLOAD_FILE } from "./scan";
@@ -178,7 +178,7 @@ export async function restoreOffloaded(entry: OffloadedRepo): Promise<void> {
   await fs.rm(path.join(entry.fullPath, OFFLOAD_FILE));
   await fs.rm(path.join(entry.fullPath, ".DS_Store"), { force: true });
   try {
-    await git(path.dirname(entry.fullPath), ["clone", "--", data.origin, entry.fullPath], { timeoutMs: 15 * 60_000 });
+    await gitClone(data.origin, entry.fullPath, { timeoutMs: 15 * 60_000 });
   } catch (error) {
     // Put the placeholder back so the entry is not lost on a failed clone (e.g. offline).
     // Remove partial clone debris first, or the next scan would classify this as a broken repo.
