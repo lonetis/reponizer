@@ -5,7 +5,9 @@ import { hasUnpublishedBranch } from "../lib/ops";
 import { protocolOf } from "../lib/remotes";
 import type { SortOrder } from "../lib/sorting";
 import { lastActivityOf } from "../lib/sorting";
+import type { ChangesPreview } from "../hooks/useChangesPreview";
 import { trackedChanges } from "../lib/status";
+import { changeAge, changeLetter } from "./ChangesView";
 import { SYNC_WORDS, type SyncFailure } from "../lib/syncState";
 import type {
   ConfigCommands,
@@ -177,7 +179,47 @@ function ConfigCommandRows({ commands }: { commands: ConfigCommands }) {
   );
 }
 
-function RepoDetail({ entry, syncFailure }: { entry: RepoEntry; syncFailure?: SyncFailure }) {
+/** Files the detail panel lists at most; Review Changes (⌘⇧E) shows them all. */
+const MAX_PREVIEW_FILES = 10;
+
+/** The detail panel's file list: one label per file, its `git status` letter as title, path and age as text. */
+function changeRows(preview: ChangesPreview | undefined) {
+  const Meta = List.Item.Detail.Metadata;
+  if (!preview) return [<Meta.Label key="loading" title="Files" text="…" />];
+  if (preview.error) {
+    return [<Meta.Label key="error" title="Files" text={{ value: preview.error, color: Color.Red }} />];
+  }
+  const files = preview.files ?? [];
+  const rows = files.slice(0, MAX_PREVIEW_FILES).map((file) => {
+    const age = changeAge(file);
+    return (
+      <Meta.Label
+        key={`${file.untracked ? "?" : "t"}:${file.path}`}
+        title={changeLetter(file)}
+        text={{
+          value: age ? `${file.path}  ·  ${age}` : file.path,
+          color: file.untracked ? Color.SecondaryText : undefined,
+        }}
+      />
+    );
+  });
+  if (files.length > MAX_PREVIEW_FILES) {
+    rows.push(
+      <Meta.Label key="more" title="" text={`… and ${files.length - MAX_PREVIEW_FILES} more — Review Changes (⌘⇧E)`} />,
+    );
+  }
+  return rows;
+}
+
+function RepoDetail({
+  entry,
+  syncFailure,
+  changes,
+}: {
+  entry: RepoEntry;
+  syncFailure?: SyncFailure;
+  changes?: ChangesPreview;
+}) {
   const Meta = List.Item.Detail.Metadata;
   if (entry.kind === "offloaded") {
     return (
@@ -256,6 +298,7 @@ function RepoDetail({ entry, syncFailure }: { entry: RepoEntry; syncFailure?: Sy
                 title="Changes"
                 text={`${status.staged} staged · ${status.unstaged} unstaged · ${status.untracked} untracked`}
               />
+              {trackedChanges(status) + status.untracked > 0 && changeRows(changes)}
               {status.stashes > 0 && <Meta.Label title="Stashes" text={String(status.stashes)} />}
             </>
           )}
@@ -336,8 +379,10 @@ export function RepoListItem(props: {
   setShowDetail: (value: boolean) => void;
   sortOrder: SortOrder;
   setSortOrder: (order: SortOrder) => void;
+  /** The entry's files for the detail panel, when it is the selected one (`useChangesPreview`). */
+  changes?: ChangesPreview;
 }) {
-  const { entry, syncFailure, flat, ctl, showDetail, sortOrder } = props;
+  const { entry, syncFailure, flat, ctl, showDetail, sortOrder, changes } = props;
   const accessories = syncFailure
     ? [syncFailureAccessory(syncFailure), ...entryAccessories(entry)]
     : entryAccessories(entry);
@@ -359,7 +404,7 @@ export function RepoListItem(props: {
       accessories={
         showDetail ? undefined : sortOrder === "activity" ? [activityAccessory(entry), ...accessories] : accessories
       }
-      detail={showDetail ? <RepoDetail entry={entry} syncFailure={syncFailure} /> : undefined}
+      detail={showDetail ? <RepoDetail entry={entry} syncFailure={syncFailure} changes={changes} /> : undefined}
       actions={<RepoActions {...props} ctl={ctl} />}
     />
   );

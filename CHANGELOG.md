@@ -1,5 +1,11 @@
 # Reponizer Changelog
 
+## [Review Changes] - {PR_MERGE_DATE}
+
+- The detail panel (`⌘I`) lists a repository's changed and untracked files with their age
+- Review Changes (`⌘⇧E`): every changed and untracked file with what to do about it — Show Diff, Discard Changes (a copy of the file goes to the Trash), Ignore in This Repo (`.git/info/exclude`), Add to .gitignore, Move to Trash — plus Stash All (Including Untracked) and your git tool
+- The Offload confirmation names files git ignores, such as an `.env`: the safety check can't judge them, and they go to the Trash with the working copy
+
 ## [Git Tool] - {PR_MERGE_DATE}
 
 - New "Git Tool" preference: a terminal git tool such as `lazygit`, `gitui` or `tig status`, opened on the repository with `⌘⇧T` in your terminal (Terminal, iTerm2, Ghostty, kitty, Alacritty or WezTerm). It runs through your login shell, so your PATH and aliases apply, and the shell stays open in the folder when the tool quits or can't be found
