@@ -198,6 +198,8 @@ export async function diffAgainstHead(repoPath: string, file: ChangedFile): Prom
     "diff",
     "--no-color",
     "--no-ext-diff",
+    // A textconv driver is a command from the repository's config, like an external diff.
+    "--no-textconv",
     "--find-renames",
     "HEAD",
     "--",
