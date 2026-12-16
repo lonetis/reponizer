@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import type { Config } from "./config";
-import { git, gitClone } from "./git";
+import { git, gitCopyRepo } from "./git";
 import {
   createGitHubRepo,
   creationMethodFor,
@@ -424,7 +424,7 @@ export async function executeFork(
 
   if (plan.keepOriginal) {
     try {
-      await gitClone(repo.fullPath, plan.targetDestination, { timeoutMs: CLONE_TIMEOUT });
+      await gitCopyRepo(repo.fullPath, plan.targetDestination, { timeoutMs: CLONE_TIMEOUT });
     } catch (error) {
       await discardCopy(config.root, plan.targetDestination);
       throw error;
