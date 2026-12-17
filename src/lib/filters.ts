@@ -14,6 +14,7 @@ const STATUS_FILTERS = [
   "fork-behind",
   "offloaded",
   "sync-failed",
+  "runs-commands",
 ] as const;
 
 /** Filters of Search Repositories. */
@@ -74,6 +75,9 @@ export function attentionReasons(entry: RepoEntry, syncFailure?: SyncFailure): s
   if (!isExpectedRemoteState(entry.remoteCheck.state) && entry.remoteCheck.state !== "unknown") {
     reasons.push(entry.remoteCheck.message);
   }
+  if (entry.configCommands && !entry.configCommands.trusted) {
+    reasons.push(`Git config runs commands: ${summarizeCommands(entry.configCommands.items)}`);
+  }
   if (entry.duplicateOf?.length) reasons.push(`Same origin as ${entry.duplicateOf.join(", ")}`);
   if (entry.status) {
     if (entry.status.conflicted > 0) reasons.push("Merge conflicts");
@@ -82,11 +86,19 @@ export function attentionReasons(entry: RepoEntry, syncFailure?: SyncFailure): s
   return reasons;
 }
 
+/** The first few items, then how many more. */
+export function summarizeCommands(items: string[], shown = 3): string {
+  const more = items.length - shown;
+  return items.slice(0, shown).join(", ") + (more > 0 ? ` +${more}` : "");
+}
+
 export function matchesFilter(entry: RepoEntry, filter: Filter, syncFailure?: SyncFailure): boolean {
   if (filter === "all") return true;
   if (filter === "attention") return attentionReasons(entry, syncFailure).length > 0;
   if (filter === "sync-failed") return entry.kind === "repo" && !!syncFailure;
   if (filter === "remote-issues") return hasRemoteIssue(entry);
+  // Trusted ones too: the filter is the overview of everything a repository's own .git runs.
+  if (filter === "runs-commands") return entry.kind === "repo" && !!entry.configCommands;
   if (filter === "offloaded") return entry.kind === "offloaded";
   if (filter === "dirty") {
     return entry.kind === "repo" && !!entry.status && totalChanges(entry.status) > 0;
