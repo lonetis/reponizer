@@ -16,7 +16,8 @@ import {
 } from "./hosting";
 import { assertRelocationTarget, pruneEmptyParents, relocateRepo, type OpResult } from "./ops";
 import { normalizeRemoteUrl, originUrlOf, parseRemoteUrl, relativePathForUrl } from "./remotes";
-import { isClean } from "./status";
+import { OPERATION_WORDS } from "./operations";
+import { trackedChanges } from "./status";
 import { planTarget, type TargetInput } from "./targets";
 import type { ForkInfo, RemoteInfo, Repo, RepoEntry, Visibility } from "./types";
 import { errorMessage } from "./util";
@@ -462,9 +463,11 @@ export async function syncForkRepo(repo: Repo): Promise<OpResult> {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
   if (!repo.fork) return { ...base, ok: true, skipped: "no upstream remote" };
   if (!repo.status) return { ...base, ok: false, error: repo.error ?? "status unknown" };
+  if (repo.operation) return { ...base, ok: true, skipped: OPERATION_WORDS[repo.operation].reason.toLowerCase() };
   if (repo.status.detached) return { ...base, ok: true, skipped: "detached HEAD" };
   if (repo.status.conflicted > 0) return { ...base, ok: true, skipped: "merge conflicts" };
-  if (!isClean(repo.status)) return { ...base, ok: true, skipped: "uncommitted changes" };
+  // Like pull: untracked files don't block, the ff-only merge refuses on its own when it would overwrite one.
+  if (trackedChanges(repo.status) > 0) return { ...base, ok: true, skipped: "uncommitted changes" };
   try {
     await git(repo.fullPath, ["fetch", repo.fork.remoteName, "--prune"], { timeoutMs: NETWORK_TIMEOUT });
     const ref = await resolveUpstreamRef(repo.fullPath, repo.fork.remoteName, repo.status.branch);
