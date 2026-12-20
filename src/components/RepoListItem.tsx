@@ -1,13 +1,14 @@
 import { Color, Icon, List } from "@raycast/api";
 import { isExpectedRemoteState } from "../lib/filters";
+import { OPERATION_WORDS } from "../lib/operations";
 import { hasUnpublishedBranch } from "../lib/ops";
 import { protocolOf } from "../lib/remotes";
 import type { SortOrder } from "../lib/sorting";
 import { lastActivityOf } from "../lib/sorting";
-import { totalChanges } from "../lib/status";
+import { trackedChanges } from "../lib/status";
 import { SYNC_WORDS, type SyncFailure } from "../lib/syncState";
 import type { ForkInfo, OffloadedRepo, PlainFolder, RemoteCheckState, Repo, RepoEntry } from "../lib/types";
-import { formatBytes, relativeTime, tildify } from "../lib/util";
+import { formatBytes, pluralize, relativeTime, tildify } from "../lib/util";
 import type { RepoIndexController } from "../hooks/useRepoIndex";
 import { RepoActions } from "./RepoActions";
 
@@ -49,15 +50,30 @@ function repoAccessories(repo: Repo): List.Item.Accessory[] {
   }
   const status = repo.status;
   if (status) {
+    if (repo.operation) {
+      const words = OPERATION_WORDS[repo.operation];
+      accessories.push({
+        tag: { value: words.tag, color: Color.Orange },
+        tooltip: `${words.reason}: continue or abort it in your git tool`,
+      });
+    }
     if (status.conflicted > 0) {
       accessories.push({ tag: { value: "conflicts", color: Color.Red }, tooltip: "Merge conflicts" });
     }
-    const changes = totalChanges(status);
+    // Work on tracked files in yellow; untracked files apart and muted, since they are often local config or junk.
+    const changes = trackedChanges(status);
     if (changes > 0) {
       accessories.push({
         icon: { source: Icon.Pencil, tintColor: Color.Yellow },
         text: { value: String(changes), color: Color.Yellow },
-        tooltip: `${status.staged} staged · ${status.unstaged} unstaged · ${status.untracked} untracked`,
+        tooltip: `${status.staged} staged · ${status.unstaged} unstaged · ${status.conflicted} conflicted`,
+      });
+    }
+    if (status.untracked > 0) {
+      accessories.push({
+        icon: { source: Icon.QuestionMarkCircle, tintColor: Color.SecondaryText },
+        text: { value: String(status.untracked), color: Color.SecondaryText },
+        tooltip: pluralize(status.untracked, "untracked file or folder", "untracked files or folders"),
       });
     }
     if (status.ahead > 0 || status.behind > 0) {
@@ -190,6 +206,12 @@ function RepoDetail({ entry, syncFailure }: { entry: RepoEntry; syncFailure?: Sy
                     : `${status.ahead} ahead · ${status.behind} behind`
                 }
               />
+              {entry.operation && (
+                <Meta.Label
+                  title="In Progress"
+                  text={{ value: OPERATION_WORDS[entry.operation].reason, color: Color.Orange }}
+                />
+              )}
               <Meta.Label
                 title="Changes"
                 text={`${status.staged} staged · ${status.unstaged} unstaged · ${status.untracked} untracked`}

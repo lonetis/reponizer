@@ -2,8 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { getConfig } from "./config";
 import { git, GitError } from "./git";
+import { OPERATION_WORDS } from "./operations";
 import { OFFLOAD_FILE } from "./scan";
-import { isClean } from "./status";
+import { trackedChanges } from "./status";
 import type { Protocol, Repo } from "./types";
 import { buildRemoteUrl, coerceCloneUrl, parseRemoteUrl, relativePathForUrl } from "./remotes";
 import { finishProbe, gateDecision, isProbing, refusedResult, sshHostsOf, startProbe, type HostGate } from "./hostGate";
@@ -62,10 +63,12 @@ export function pullSkip(repo: Repo): OpResult | undefined {
   const base = { fullPath: repo.fullPath, relativePath: repo.relativePath };
   if (repo.remotes.length === 0) return { ...base, ok: true, skipped: "no remotes" };
   if (!repo.status) return { ...base, ok: false, error: repo.error ?? "status unknown" };
+  if (repo.operation) return { ...base, ok: true, skipped: OPERATION_WORDS[repo.operation].reason.toLowerCase() };
   if (repo.status.detached) return { ...base, ok: true, skipped: "detached HEAD" };
   if (!repo.status.upstream) return { ...base, ok: true, skipped: "no upstream" };
   if (repo.status.conflicted > 0) return { ...base, ok: true, skipped: "merge conflicts" };
-  if (!isClean(repo.status)) return { ...base, ok: true, skipped: "uncommitted changes" };
+  // Untracked files don't stop a fast-forward; git refuses on its own when one would be overwritten.
+  if (trackedChanges(repo.status) > 0) return { ...base, ok: true, skipped: "uncommitted changes" };
   return undefined;
 }
 

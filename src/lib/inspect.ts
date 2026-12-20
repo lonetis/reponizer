@@ -6,6 +6,7 @@ import { git } from "./git";
 import { checkProjectRemotes, checkRemotes, normalizeRemoteUrl } from "./remotes";
 import { findProjectDirs, findRepoDirs, isProjectPath, OFFLOAD_FILE } from "./scan";
 import { directorySizes } from "./sizes";
+import { operationInProgress } from "./operations";
 import { parseStatus } from "./status";
 import type {
   OffloadedRepo,
@@ -71,7 +72,7 @@ export async function inspectRepo(root: string, fullPath: string, protocol: Prot
   try {
     const [remotesOut, statusOut, stashOut, lastCommitAt, headMovedAt] = await Promise.all([
       git(fullPath, ["remote", "-v"]),
-      git(fullPath, ["status", "--porcelain=v2", "--branch"]),
+      git(fullPath, ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"]),
       git(fullPath, ["stash", "list", "--format=%gd"]),
       git(fullPath, ["log", "-1", "--format=%cI"]).catch(() => undefined), // fails on empty repos
       headReflogTime(fullPath),
@@ -98,6 +99,7 @@ export async function inspectRepo(root: string, fullPath: string, protocol: Prot
       fork,
       lastCommitAt: lastCommitAt || undefined,
       headMovedAt,
+      operation: operationInProgress(fullPath),
     };
   } catch (error) {
     return {
