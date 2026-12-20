@@ -1,5 +1,10 @@
 # Reponizer Changelog
 
+## [Git Safety] - {PR_MERGE_DATE}
+
+- Repositories whose own git config or hooks run commands are flagged: a terminal icon on the row, a reason under "Needs Attention", and every entry in the detail panel (such as `core.fsmonitor`, a filter or pager command, an include, or an executable hook in `.git/hooks`; the hooks `git lfs install` writes are recognized as long as they are unchanged). Anything that can write to a repository folder, a dev container or a coding agent for one, can plant these, and git runs them with your rights, in your shell prompt as much as in Reponizer. Trust what you know (husky's `core.hooksPath`, your own hooks) with "Trust Git Config"; any later change asks again. The "Runs Commands" filter lists them all, trusted ones included
+- Reponizer's own git calls no longer run what a repository's config names for `core.fsmonitor`, nor its hooks, except for Pull, Push, Sync from Upstream, cloning, and creating a repository, where hooks such as git-lfs' are part of the job. Scans also no longer write the index
+
 ## [Uncommitted Changes] - {PR_MERGE_DATE}
 
 - Uncommitted changes and untracked files are shown apart: a yellow pencil counts changes to tracked files, a muted question mark counts untracked files and folders, so a stray `.DS_Store` or a local `.vscode/` no longer looks like forgotten work

@@ -1,5 +1,5 @@
 import { Color, Icon, List } from "@raycast/api";
-import { isExpectedRemoteState } from "../lib/filters";
+import { isExpectedRemoteState, summarizeCommands } from "../lib/filters";
 import { OPERATION_WORDS } from "../lib/operations";
 import { hasUnpublishedBranch } from "../lib/ops";
 import { protocolOf } from "../lib/remotes";
@@ -7,7 +7,15 @@ import type { SortOrder } from "../lib/sorting";
 import { lastActivityOf } from "../lib/sorting";
 import { trackedChanges } from "../lib/status";
 import { SYNC_WORDS, type SyncFailure } from "../lib/syncState";
-import type { ForkInfo, OffloadedRepo, PlainFolder, RemoteCheckState, Repo, RepoEntry } from "../lib/types";
+import type {
+  ConfigCommands,
+  ForkInfo,
+  OffloadedRepo,
+  PlainFolder,
+  RemoteCheckState,
+  Repo,
+  RepoEntry,
+} from "../lib/types";
 import { formatBytes, pluralize, relativeTime, tildify } from "../lib/util";
 import type { RepoIndexController } from "../hooks/useRepoIndex";
 import { RepoActions } from "./RepoActions";
@@ -31,6 +39,12 @@ function repoAccessories(repo: Repo): List.Item.Accessory[] {
     accessories.push({
       icon: { source: Icon.Warning, tintColor: CHECK_COLORS[repo.remoteCheck.state] },
       tooltip: repo.remoteCheck.message,
+    });
+  }
+  if (repo.configCommands && !repo.configCommands.trusted) {
+    accessories.push({
+      icon: { source: Icon.Terminal, tintColor: Color.Orange },
+      tooltip: `Git config runs commands: ${summarizeCommands(repo.configCommands.items)}`,
     });
   }
   if (repo.duplicateOf?.length) {
@@ -135,6 +149,32 @@ function forkUpstreamText(fork: ForkInfo): string {
   if (!fork.ref) return "not fetched yet";
   if (fork.ahead === undefined || fork.behind === undefined) return fork.ref;
   return `${fork.ref} · ${fork.ahead} ahead · ${fork.behind} behind`;
+}
+
+/** What the repository's own config and hooks run, one row each, under a heading row saying whether it is trusted. */
+function ConfigCommandRows({ commands }: { commands: ConfigCommands }) {
+  const Meta = List.Item.Detail.Metadata;
+  const hooks = commands.items.filter((item) => !commands.details.some((d) => d.startsWith(`${item}=`)));
+  return (
+    <>
+      <Meta.Separator />
+      <Meta.Label
+        title="Git Config Runs"
+        text={
+          commands.trusted
+            ? "trusted as it is now"
+            : { value: "not trusted — check before you open it in a terminal", color: Color.Orange }
+        }
+      />
+      {commands.details.map((detail) => {
+        const at = detail.indexOf("=");
+        return <Meta.Label key={detail} title={detail.slice(0, at)} text={detail.slice(at + 1) || "(empty)"} />;
+      })}
+      {hooks.map((item) => (
+        <Meta.Label key={item} title={item} text={item.startsWith("hook ") ? "executable in .git/hooks" : ""} />
+      ))}
+    </>
+  );
 }
 
 function RepoDetail({ entry, syncFailure }: { entry: RepoEntry; syncFailure?: SyncFailure }) {
@@ -254,6 +294,7 @@ function RepoDetail({ entry, syncFailure }: { entry: RepoEntry; syncFailure?: Sy
           )}
           {entry.duplicateOf?.length ? <Meta.Label title="Duplicates" text={entry.duplicateOf.join(", ")} /> : null}
           {entry.error && <Meta.Label title="Error" text={entry.error} />}
+          {entry.configCommands && <ConfigCommandRows commands={entry.configCommands} />}
         </Meta>
       }
     />
