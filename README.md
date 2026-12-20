@@ -22,6 +22,7 @@ Reponizer keeps a large, structured git repository folder organized. It works wi
 - **Export / import** — mirror your repository list across machines via a JSON file or the Raycast-synced snapshot
 - **Menu bar health check** *(optional)* — a quiet counter of repositories that need attention, plus the ones with uncommitted or unpushed work; pick the sections you want in its preferences
 - **Quick actions** — open in your editor, terminal, Finder, or on the remote host's website; copy paths and URLs; move repos to the Trash
+- **Your git tool** *(optional)* — open a repository in a terminal git tool such as lazygit, gitui, or tig (`⌘⇧T`), or in a git app such as Fork or Tower (`⌘⇧G`); set them in the preferences
 
 ## Screenshots
 

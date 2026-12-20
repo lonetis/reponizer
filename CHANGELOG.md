@@ -1,5 +1,10 @@
 # Reponizer Changelog
 
+## [Git Tool] - {PR_MERGE_DATE}
+
+- New "Git Tool" preference: a terminal git tool such as `lazygit`, `gitui` or `tig status`, opened on the repository with `⌘⇧T` in your terminal (Terminal, iTerm2, Ghostty, kitty, Alacritty or WezTerm). It runs through your login shell, so your PATH and aliases apply, and the shell stays open in the folder when the tool quits or can't be found
+- New "Git Client" preference: a git app such as Fork, Tower or GitHub Desktop, opened on the repository with `⌘⇧G`
+
 ## [Git Safety] - {PR_MERGE_DATE}
 
 - Repositories whose own git config or hooks run commands are flagged: a terminal icon on the row, a reason under "Needs Attention", and every entry in the detail panel (such as `core.fsmonitor`, a filter or pager command, an include, or an executable hook in `.git/hooks`; the hooks `git lfs install` writes are recognized as long as they are unchanged). Anything that can write to a repository folder, a dev container or a coding agent for one, can plant these, and git runs them with your rights, in your shell prompt as much as in Reponizer. Trust what you know (husky's `core.hooksPath`, your own hooks) with "Trust Git Config"; any later change asks again. The "Runs Commands" filter lists them all, trusted ones included
