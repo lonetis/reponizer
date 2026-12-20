@@ -20,6 +20,8 @@ export interface RepoStatus {
   untracked: number;
   conflicted: number;
   stashes: number;
+  /** Newest modification time among files with changes to tracked content (deleted files have none). */
+  changedAt?: string;
 }
 
 /** A git operation started and not finished, found by the files git keeps in the git dir meanwhile. */

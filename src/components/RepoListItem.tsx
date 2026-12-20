@@ -1,5 +1,5 @@
 import { Color, Icon, List } from "@raycast/api";
-import { isExpectedRemoteState, summarizeCommands } from "../lib/filters";
+import { hasStaleChanges, isExpectedRemoteState, summarizeCommands } from "../lib/filters";
 import { OPERATION_WORDS } from "../lib/operations";
 import { hasUnpublishedBranch } from "../lib/ops";
 import { protocolOf } from "../lib/remotes";
@@ -7,7 +7,7 @@ import type { SortOrder } from "../lib/sorting";
 import { lastActivityOf } from "../lib/sorting";
 import type { ChangesPreview } from "../hooks/useChangesPreview";
 import { trackedChanges } from "../lib/status";
-import { changeAge, changeLetter } from "./ChangesView";
+import { changeAge, changeLetter, sameContentNote } from "./ChangesView";
 import { SYNC_WORDS, type SyncFailure } from "../lib/syncState";
 import type {
   ConfigCommands,
@@ -82,7 +82,9 @@ function repoAccessories(repo: Repo): List.Item.Accessory[] {
       accessories.push({
         icon: { source: Icon.Pencil, tintColor: Color.Yellow },
         text: { value: String(changes), color: Color.Yellow },
-        tooltip: `${status.staged} staged · ${status.unstaged} unstaged · ${status.conflicted} conflicted`,
+        tooltip:
+          `${status.staged} staged · ${status.unstaged} unstaged · ${status.conflicted} conflicted` +
+          (status.changedAt ? ` · last edited ${relativeTime(status.changedAt)}` : ""),
       });
     }
     if (status.untracked > 0) {
@@ -192,12 +194,13 @@ function changeRows(preview: ChangesPreview | undefined) {
   const files = preview.files ?? [];
   const rows = files.slice(0, MAX_PREVIEW_FILES).map((file) => {
     const age = changeAge(file);
+    const note = sameContentNote(file);
     return (
       <Meta.Label
         key={`${file.untracked ? "?" : "t"}:${file.path}`}
         title={changeLetter(file)}
         text={{
-          value: age ? `${file.path}  ·  ${age}` : file.path,
+          value: [file.path, note, age].filter(Boolean).join("  ·  "),
           color: file.untracked ? Color.SecondaryText : undefined,
         }}
       />
@@ -298,6 +301,16 @@ function RepoDetail({
                 title="Changes"
                 text={`${status.staged} staged · ${status.unstaged} unstaged · ${status.untracked} untracked`}
               />
+              {status.changedAt && trackedChanges(status) > 0 && (
+                <Meta.Label
+                  title="Last Edited"
+                  text={
+                    hasStaleChanges(entry)
+                      ? { value: `${relativeTime(status.changedAt)} (stale)`, color: Color.Orange }
+                      : relativeTime(status.changedAt)
+                  }
+                />
+              )}
               {trackedChanges(status) + status.untracked > 0 && changeRows(changes)}
               {status.stashes > 0 && <Meta.Label title="Stashes" text={String(status.stashes)} />}
             </>

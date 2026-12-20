@@ -1,8 +1,10 @@
 import type { RepoStatus } from "./types";
 
 /**
- * Parse `git status --porcelain=v2 --branch` output. With `--show-stash` (git 2.35+) it carries a
- * `# stash <n>` line, which wins over `stashes`; without one, as when there are none, `stashes` stands.
+ * Parse `git status --porcelain=v2 --branch` output, line by line or with `-z` (NUL-terminated records,
+ * where a rename record is followed by its original path as a record of its own). With `--show-stash`
+ * (git 2.35+) it carries a `# stash <n>` line, which wins over `stashes`; without one, as when there are
+ * none, `stashes` stands.
  */
 export function parseStatus(output: string, stashes = 0): RepoStatus {
   const status: RepoStatus = {
@@ -16,7 +18,10 @@ export function parseStatus(output: string, stashes = 0): RepoStatus {
     conflicted: 0,
     stashes,
   };
-  for (const line of output.split("\n")) {
+  const nul = output.includes("\0");
+  const records = output.split(nul ? "\0" : "\n");
+  for (let i = 0; i < records.length; i++) {
+    const line = records[i];
     if (line.startsWith("# branch.head ")) {
       status.branch = line.slice("# branch.head ".length);
       status.detached = status.branch === "(detached)";
@@ -31,6 +36,8 @@ export function parseStatus(output: string, stashes = 0): RepoStatus {
         status.behind = Number.parseInt(match[2], 10);
       }
     } else if (line.startsWith("1 ") || line.startsWith("2 ")) {
+      // The original path of a rename is no record of its own, whatever its name looks like.
+      if (nul && line.startsWith("2 ")) i++;
       const xy = line.split(" ")[1] ?? "..";
       if (xy[0] !== ".") status.staged++;
       if (xy[1] !== ".") status.unstaged++;

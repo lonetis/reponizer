@@ -3,6 +3,8 @@
 ## [Review Changes] - {PR_MERGE_DATE}
 
 - The detail panel (`⌘I`) lists a repository's changed and untracked files with their age
+- Changes that leave the content as it is are marked "mode only" (such as a new execute bit) or "line endings only" (LF and CRLF), in the detail panel and in Review Changes, so they can be discarded without a second look
+- "Stale Changes" lists repositories whose uncommitted work nobody touched for 30 days: started and left, unlike work in progress. The detail panel says when the changes were last edited
 - Review Changes (`⌘⇧E`): every changed and untracked file with what to do about it — Show Diff, Discard Changes (a copy of the file goes to the Trash), Ignore in This Repo (Git Exclude: `.git/info/exclude`, this clone only), Add to Gitignore (Shared: the repository's `.gitignore`), Move to Trash — plus Stash All (Including Untracked) and your git tool
 - The Offload confirmation names files git ignores, such as an `.env`: the safety check can't judge them, and they go to the Trash with the working copy
 

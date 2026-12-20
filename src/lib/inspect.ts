@@ -7,6 +7,7 @@ import { git } from "./git";
 import { checkProjectRemotes, checkRemotes, normalizeRemoteUrl } from "./remotes";
 import { findProjectDirs, findRepoDirs, isProjectPath, OFFLOAD_FILE } from "./scan";
 import { directorySizes } from "./sizes";
+import { parseChanges } from "./changes";
 import { operationInProgress } from "./operations";
 import { parseStatus } from "./status";
 import type {
@@ -60,6 +61,24 @@ export function parseRemoteLines(output: string): RemoteInfo[] {
  * When HEAD last moved, from the mtime of its reflog. Best effort: worktrees and submodules, whose
  * `.git` is a file, and repos with reflogs disabled yield undefined.
  */
+/** Files whose modification time counts for `changedAt`, at most: a repository with thousands of changes is no less stale. */
+const MAX_TIMED_CHANGES = 200;
+
+/** Newest modification time among the files with changes to tracked content; lstat only, no git call. */
+async function trackedChangeTime(fullPath: string, statusOut: string): Promise<string | undefined> {
+  const files = parseChanges(statusOut)
+    .filter((file) => !file.untracked && !file.submodule)
+    .slice(0, MAX_TIMED_CHANGES);
+  let newest = 0;
+  await Promise.all(
+    files.map(async (file) => {
+      const stat = await fs.lstat(path.join(fullPath, file.path)).catch(() => undefined);
+      if (stat && stat.mtimeMs > newest) newest = stat.mtimeMs;
+    }),
+  );
+  return newest ? new Date(newest).toISOString() : undefined;
+}
+
 async function headReflogTime(fullPath: string): Promise<string | undefined> {
   try {
     return (await fs.stat(path.join(fullPath, ".git", "logs", "HEAD"))).mtime.toISOString();
@@ -73,7 +92,7 @@ export async function inspectRepo(root: string, fullPath: string, protocol: Prot
   try {
     const [remotesOut, statusOut, lastCommitAt, headMovedAt, configCommands] = await Promise.all([
       git(fullPath, ["remote", "-v"]),
-      git(fullPath, ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--show-stash"]),
+      git(fullPath, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal", "--show-stash"]),
       git(fullPath, ["log", "-1", "--format=%cI"]).catch(() => undefined), // fails on empty repos
       headReflogTime(fullPath),
       inspectConfigCommands(fullPath),
@@ -81,6 +100,7 @@ export async function inspectRepo(root: string, fullPath: string, protocol: Prot
     const remotes = parseRemoteLines(remotesOut);
     const origin = remotes.find((r) => r.name === "origin");
     const status = parseStatus(statusOut);
+    status.changedAt = await trackedChangeTime(fullPath, statusOut);
     // Only repos that actually carry an upstream remote pay for the extra ref lookups.
     const fork = await inspectFork(
       fullPath,

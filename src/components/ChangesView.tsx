@@ -49,6 +49,13 @@ export function changeAge(file: ChangedFile): string | undefined {
 }
 
 /** One letter per file, like `git status --short`: `?` untracked, else the kind's initial (`U` conflicted). */
+/** What the list says about a change that leaves the content as it is. */
+export function sameContentNote(file: ChangedFile): string | undefined {
+  if (file.sameContent === "mode") return "mode only";
+  if (file.sameContent === "line endings") return "line endings only";
+  return undefined;
+}
+
 export function changeLetter(file: ChangedFile): string {
   if (file.untracked) return "?";
   if (file.kind === "conflicted") return "U";
@@ -71,6 +78,16 @@ function fileAccessories(file: ChangedFile): List.Item.Accessory[] {
   } else {
     const kind = file.kind ?? "modified";
     accessories.push({ tag: { value: kind, color: KIND_STYLE[kind].color } });
+    const note = sameContentNote(file);
+    if (note) {
+      accessories.push({
+        tag: { value: note, color: Color.SecondaryText },
+        tooltip:
+          file.sameContent === "mode"
+            ? "Only the file mode changed (such as the execute bit); the content is as in HEAD"
+            : "Only line endings changed (LF and CRLF); the content is otherwise as in HEAD",
+      });
+    }
     if (file.staged) {
       accessories.push({
         tag: { value: file.unstaged ? "partly staged" : "staged", color: Color.Green },

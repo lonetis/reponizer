@@ -30,6 +30,10 @@ export interface ChangedFile {
   submodule: boolean;
   /** Modification time of the file or folder on disk; absent when it is gone (deleted). */
   modifiedAt?: number;
+  /** The file mode differs between HEAD, index and worktree (such as a new execute bit). */
+  modeChanged?: boolean;
+  /** A modified file whose content is the same as in HEAD apart from this: no real change to commit. */
+  sameContent?: "mode" | "line endings";
 }
 
 const KIND_BY_LETTER: Record<string, ChangeKind> = {
@@ -74,15 +78,43 @@ export function parseChanges(output: string): ChangedFile[] {
       staged: type !== "u" && x !== ".",
       unstaged: type !== "u" && y !== ".",
       submodule: (parts[2] ?? "N").startsWith("S"),
+      modeChanged: type !== "u" && (parts[3] !== parts[4] || parts[4] !== parts[5]),
     });
   }
   return files;
+}
+
+/**
+ * Marks modified files whose content equals HEAD's apart from the mode or line endings (`sameContent`), from
+ * one `diff --numstat` that ignores a CR at line ends: a mode-only change is listed there as `0 0`, a change
+ * of line endings alone not at all. Best effort: without HEAD (no commit yet) nothing is marked.
+ */
+async function markSameContent(repoPath: string, files: ChangedFile[]): Promise<void> {
+  const candidates = files.filter((file) => file.kind === "modified" && !file.submodule);
+  if (candidates.length === 0) return;
+  let output: string;
+  try {
+    output = await git(repoPath, ["diff", "HEAD", "--numstat", "-z", "--no-renames", "--ignore-cr-at-eol"]);
+  } catch {
+    return;
+  }
+  const counts = new Map<string, string>();
+  for (const record of output.split("\0")) {
+    const match = /^([-\d]+)\t([-\d]+)\t(.*)$/s.exec(record);
+    if (match) counts.set(match[3], `${match[1]} ${match[2]}`);
+  }
+  for (const file of candidates) {
+    const count = counts.get(file.path);
+    if (count === undefined) file.sameContent = "line endings";
+    else if (count === "0 0" && file.modeChanged) file.sameContent = "mode";
+  }
 }
 
 /** The repository's changed and untracked files, with their modification times, tracked ones first. */
 export async function listChanges(repoPath: string): Promise<ChangedFile[]> {
   const output = await git(repoPath, ["status", "--porcelain=v2", "-z", "--untracked-files=normal"]);
   const files = parseChanges(output);
+  await markSameContent(repoPath, files);
   await Promise.all(
     files.map(async (file) => {
       const stat = await fs.promises.lstat(path.join(repoPath, file.path)).catch(() => undefined);

@@ -5,7 +5,7 @@ Reponizer keeps a large, structured git repository folder organized. It works wi
 ## Features
 
 - **Hierarchical overview** — all repositories grouped by host and owner, instantly searchable with the best matches first; or sorted by last activity, name, or size from the filter dropdown (`⌥⌘S`)
-- **Repo status at a glance** — branch, ahead/behind counts, uncommitted changes and untracked files (counted apart), merge conflicts, an unfinished rebase or merge, stashes, and size on disk
+- **Repo status at a glance** — branch, ahead/behind counts, uncommitted changes and untracked files (counted apart), merge conflicts, an unfinished rebase or merge, stashes, and size on disk; the *Stale Changes* filter finds uncommitted work left untouched for a month
 - **Remote auditing** — flags repos whose `origin` does not match their location (and repos without any remote), with one-key auto-fix, folder relocation, and duplicate detection
 - **Remote management** — add, edit, rename, and delete remotes; switch any remote between SSH and HTTPS
 - **Host aliases** — keep short folder names like `buw` for long hosts like `git.uni-wuppertal.de`; auditing, cloning, and relocation all understand the mapping
@@ -21,7 +21,7 @@ Reponizer keeps a large, structured git repository folder organized. It works wi
 - **Offload local copies** — verify a repo is fully pushed, then free its disk space while keeping a placeholder; re-download it anytime
 - **Export / import** — mirror your repository list across machines via a JSON file or the Raycast-synced snapshot
 - **Menu bar health check** *(optional)* — a quiet counter of repositories that need attention, plus the ones with uncommitted or unpushed work; pick the sections you want in its preferences
-- **Review changes** — see a repository's changed and untracked files in the detail panel (`⌘I`) with their age; *Review Changes* (`⌘⇧E`) lists them with what to do about each: show the diff, discard (a copy goes to the Trash), ignore it in this clone or in `.gitignore`, move it to the Trash, or stash everything
+- **Review changes** — see a repository's changed and untracked files in the detail panel (`⌘I`) with their age, changes of only the mode or line endings marked as such; *Review Changes* (`⌘⇧E`) lists them with what to do about each: show the diff, discard (a copy goes to the Trash), ignore it in this clone or in `.gitignore`, move it to the Trash, or stash everything
 - **Quick actions** — open in your editor, terminal, Finder, or on the remote host's website; copy paths and URLs; move repos to the Trash
 - **Your git tool** *(optional)* — open a repository in a terminal git tool such as lazygit, gitui, or tig (`⌘⇧T`), or in a git app such as Fork or Tower (`⌘⇧G`); set them in the preferences
 
