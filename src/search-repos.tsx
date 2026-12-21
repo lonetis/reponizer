@@ -1,5 +1,6 @@
 import { Action, ActionPanel, Cache, Icon, LaunchProps, List, openExtensionPreferences } from "@raycast/api";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useChangesPreview } from "./hooks/useChangesPreview";
 import { RepoListItem } from "./components/RepoListItem";
 import { SyncProgressSection } from "./components/SyncProgress";
 import { useRepoIndex } from "./hooks/useRepoIndex";
@@ -59,6 +60,7 @@ function FilterDropdown({
         <List.Dropdown.Item title="Dirty" value="dirty" icon={Icon.Pencil} />
         <List.Dropdown.Item title="Uncommitted Changes" value="uncommitted" icon={Icon.Pencil} />
         <List.Dropdown.Item title="Untracked Files" value="untracked" icon={Icon.QuestionMarkCircle} />
+        <List.Dropdown.Item title="Stale Changes" value="stale" icon={Icon.Clock} />
         <List.Dropdown.Item title="Ahead / Behind" value="unsynced" icon={Icon.ArrowClockwise} />
         <List.Dropdown.Item title="Unpushed" value="unpushed" icon={Icon.Upload} />
         <List.Dropdown.Item title="Forks" value="forks" icon={Icon.Duplicate} />
@@ -113,6 +115,7 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
     setStoredFilter(value);
   };
   const [showDetail, setShowDetail] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>();
   const [sortOrder, setSortOrderState] = useState<SortOrder>(readSortOrder);
   const setSortOrder = (order: SortOrder) => {
     viewCache.set(SORT_KEY, order);
@@ -121,6 +124,11 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
 
   // Projects have a command of their own, Search Projects.
   const entries = useMemo(() => (ctl.index?.entries ?? []).filter((entry) => !entry.project), [ctl.index]);
+  // The selected row's files, listed live only while the detail panel shows.
+  const changes = useChangesPreview(
+    entries.find((entry) => entry.fullPath === selectedId),
+    showDetail,
+  );
   const hosts = useMemo(() => [...new Set(entries.map(hostOf).filter(Boolean))].sort(), [entries]);
   const owners = useMemo(() => [...new Set(entries.map(ownerOf).filter(Boolean))].sort(), [entries]);
   // A controlled dropdown must contain its value: a remembered host or owner that is gone shows
@@ -167,6 +175,7 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
     <List
       isLoading={ctl.isLoading}
       isShowingDetail={showDetail}
+      onSelectionChange={(id) => setSelectedId(id ?? undefined)}
       filtering={false}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder="Search repositories…"
@@ -225,6 +234,7 @@ export default function Command(props: LaunchProps<{ launchContext: LaunchContex
               setShowDetail={setShowDetail}
               sortOrder={sortOrder}
               setSortOrder={setSortOrder}
+              changes={entry.fullPath === selectedId ? changes : undefined}
             />
           ))}
         </List.Section>
