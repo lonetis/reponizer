@@ -2,7 +2,7 @@ import { OPERATION_WORDS } from "./operations";
 import { needsPush } from "./ops";
 import { trackedChanges } from "./status";
 import { SYNC_WORDS, type SyncFailure } from "./syncState";
-import type { RemoteCheckState, RepoEntry } from "./types";
+import type { RemoteCheckState, Repo, RepoEntry } from "./types";
 
 const STATUS_FILTERS = [
   "all",
@@ -11,6 +11,7 @@ const STATUS_FILTERS = [
   "dirty",
   "uncommitted",
   "untracked",
+  "stale",
   "unsynced",
   "unpushed",
   "forks",
@@ -71,6 +72,18 @@ export function syncFailureReason(failure: SyncFailure): string {
  * Reasons an entry needs attention; empty array means healthy. Shared by the list filter and the menu bar.
  * `syncFailure` is the entry's last failed fetch or pull (`syncState.readSyncFailures`), kept beside the index.
  */
+/** Days after which uncommitted work no one touched counts as stale. */
+export const STALE_CHANGES_DAYS = 30;
+
+/**
+ * Changes to tracked files whose newest edit is older than `STALE_CHANGES_DAYS`: work that was started and
+ * then left, unlike changes being worked on. Untracked files don't count (local config and junk age too).
+ */
+export function hasStaleChanges(repo: Repo, now = Date.now()): boolean {
+  if (!repo.status || trackedChanges(repo.status) === 0 || !repo.status.changedAt) return false;
+  return now - Date.parse(repo.status.changedAt) > STALE_CHANGES_DAYS * 24 * 60 * 60 * 1000;
+}
+
 export function attentionReasons(entry: RepoEntry, syncFailure?: SyncFailure): string[] {
   const reasons: string[] = [];
   if (entry.error) reasons.push(entry.error);
@@ -112,6 +125,7 @@ export function matchesFilter(entry: RepoEntry, filter: Filter, syncFailure?: Sy
   if (filter === "uncommitted") {
     return entry.kind === "repo" && !!entry.status && trackedChanges(entry.status) > 0;
   }
+  if (filter === "stale") return entry.kind === "repo" && hasStaleChanges(entry);
   if (filter === "untracked") {
     return entry.kind === "repo" && !!entry.status && entry.status.untracked > 0;
   }

@@ -20,7 +20,9 @@ import { getConfig, type PrimaryAction } from "../lib/config";
 import { setTrusted } from "../lib/configCommands";
 import { hostOf, summarizeCommands } from "../lib/filters";
 import { pushToOrigin, syncForkRepo, upstreamCandidates } from "../lib/fork";
+import { listIgnored, stashAll } from "../lib/changes";
 import { git } from "../lib/git";
+import { trackedChanges } from "../lib/status";
 import { OffloadBlockedError, offloadRepo, restoreOffloaded } from "../lib/offload";
 import {
   OpResult,
@@ -49,6 +51,7 @@ import type { OffloadedRepo, Protocol, Repo, RepoEntry } from "../lib/types";
 import { describeTransition, errorMessage, formatBytes, tildify } from "../lib/util";
 import { CreateProjectForm } from "./CreateProjectForm";
 import { CreateRepoForm } from "./CreateRepoForm";
+import { ChangesView, REVIEW_CHANGES_SHORTCUT } from "./ChangesView";
 import { gitToolActions } from "./gitToolActions";
 import { PUSH_SHORTCUT, PushView } from "./PushView";
 import { OperationFailure, bulkOutcome, withToast } from "./withToast";
@@ -306,6 +309,30 @@ function ConfigCommandActions({ entry, ctl }: ActionContext) {
         title="Copy Git Config Commands"
         content={[...commands.details, ...commands.items.filter((item) => item.startsWith("hook "))].join("\n")}
       />
+    </ActionPanel.Section>
+  );
+}
+
+/** Review Changes and Stash All, for a repository with changed or untracked files. */
+function ChangesActions({ entry, ctl }: ActionContext) {
+  if (entry.kind !== "repo" || entry.error || !entry.status) return null;
+  if (trackedChanges(entry.status) + entry.status.untracked === 0) return null;
+  const repo = entry;
+  const stash = () =>
+    withToast(`Stashing changes in ${repo.name}…`, async () => {
+      await stashAll(repo.fullPath);
+      await ctl.reconcile(repo.fullPath);
+      return "Stashed, untracked files included";
+    });
+  return (
+    <ActionPanel.Section title="Changes">
+      <Action.Push
+        title="Review Changes"
+        icon={Icon.List}
+        shortcut={REVIEW_CHANGES_SHORTCUT}
+        target={<ChangesView repo={repo} onChanged={() => ctl.reconcile(repo.fullPath)} />}
+      />
+      <Action title="Stash All (Including Untracked)" icon={Icon.Tray} onAction={stash} />
     </ActionPanel.Section>
   );
 }
@@ -591,12 +618,34 @@ function RemoteActions({ entry, ctl }: ActionContext) {
   );
 }
 
+/** Ignored files named in the offload alert at most; the rest only counts. */
+const MAX_IGNORED_NAMED = 3;
+
+/**
+ * The offload alert's note on ignored files (`.env`, local settings, build output): the safety check can't
+ * tell them from noise, so they go to the Trash with the working copy unchecked. Empty when there are none.
+ */
+async function ignoredFilesNote(repoPath: string): Promise<string> {
+  let ignored: string[];
+  try {
+    ignored = await listIgnored(repoPath);
+  } catch (error) {
+    return `Ignored files could not be listed: ${errorMessage(error)}\n\n`;
+  }
+  if (ignored.length === 0) return "";
+  const named = ignored.slice(0, MAX_IGNORED_NAMED).join(", ");
+  const rest = ignored.length > MAX_IGNORED_NAMED ? ` +${ignored.length - MAX_IGNORED_NAMED}` : "";
+  return `Not checked, and trashed with it: ${named}${rest} (ignored by git)\n\n`;
+}
+
 function StorageActions({ entry, ctl }: ActionContext) {
   const offload = async () => {
     if (entry.kind !== "repo") return;
     const confirmed = await confirmAlert({
       title: "Offload Local Copy",
+      // The note first: Raycast cuts a long message off, and the general explanation matters less.
       message:
+        (await ignoredFilesNote(entry.fullPath)) +
         "Reponizer verifies that every branch, change, and stash is pushed, then moves the working copy to the Trash. " +
         "A placeholder with the origin URL stays behind so the repo can be re-downloaded anytime.",
       primaryAction: { title: "Offload", style: Alert.ActionStyle.Destructive },
@@ -757,6 +806,7 @@ export function RepoActions(props: ActionContext) {
       <OpenActions {...props} />
       <CopyActions {...props} />
       <FolderActions {...props} />
+      <ChangesActions {...props} />
       <SyncActions {...props} />
       <RemoteActions {...props} />
       <ConfigCommandActions {...props} />

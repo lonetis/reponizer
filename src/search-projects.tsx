@@ -13,6 +13,7 @@ import {
 import { useMemo, useRef, useState } from "react";
 import { CreateProjectForm } from "./components/CreateProjectForm";
 import { RepoListItem } from "./components/RepoListItem";
+import { useChangesPreview } from "./hooks/useChangesPreview";
 import { useRepoIndex } from "./hooks/useRepoIndex";
 import { useSyncState } from "./hooks/useSyncState";
 import { getConfig } from "./lib/config";
@@ -98,6 +99,7 @@ export default function Command() {
   const [searchText, setSearchText] = useState("");
   const query = searchText.trim();
   const [showDetail, setShowDetail] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>();
   const [filter, setFilterState] = useState<ProjectFilter>(readFilter);
   const setFilter = (value: ProjectFilter) => {
     viewCache.set(FILTER_KEY, value);
@@ -110,6 +112,11 @@ export default function Command() {
   };
 
   const projects = useMemo(() => (ctl.index?.entries ?? []).filter((entry) => entry.project), [ctl.index]);
+  // The selected project's files, listed live only while the detail panel shows (git projects only).
+  const changes = useChangesPreview(
+    projects.find((entry) => entry.fullPath === selectedId),
+    showDetail,
+  );
   const shown = useMemo(() => {
     const filtered = projects.filter((entry) => matchesProjectFilter(entry, filter));
     return query ? searchEntries(filtered, query) : sortEntries(filtered, sortOrder);
@@ -138,6 +145,7 @@ export default function Command() {
     <List
       isLoading={ctl.isLoading}
       isShowingDetail={showDetail}
+      onSelectionChange={(id) => setSelectedId(id ?? undefined)}
       filtering={false}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder="Search projects…"
@@ -201,6 +209,7 @@ export default function Command() {
               setShowDetail={setShowDetail}
               sortOrder={sortOrder}
               setSortOrder={setSortOrder}
+              changes={entry.fullPath === selectedId ? changes : undefined}
             />
           ))}
         </List.Section>
