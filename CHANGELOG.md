@@ -1,5 +1,9 @@
 # Reponizer Changelog
 
+## [Git Executable] - {PR_MERGE_DATE}
+
+- New "Git Executable" preference: the program Reponizer runs as git, such as your own wrapper that runs git in a sandbox. It starts in the repository's folder (a clone in its new, still empty folder), and `REPONIZER_GIT_ACCESS` tells it whether the call needs the network (`network` for fetch, pull, push, clone and ls-remote, else `local`), so a wrapper can keep scans offline and confined to one repository. No call reaches into a second repository, so Fork keeping the original works inside such a sandbox too
+
 ## [Review Changes] - {PR_MERGE_DATE}
 
 - The detail panel (`⌘I`) lists a repository's changed and untracked files with their age

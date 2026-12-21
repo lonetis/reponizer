@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getConfig } from "./config";
-import { git, GitError } from "./git";
+import { git, gitClone, GitError } from "./git";
 import { OPERATION_WORDS } from "./operations";
 import { OFFLOAD_FILE } from "./scan";
 import { trackedChanges } from "./status";
@@ -340,8 +340,7 @@ export async function prepareDestination(destination: string, relativePath: stri
 
 export async function cloneRepo(plan: ClonePlan): Promise<void> {
   await prepareDestination(plan.destination, plan.relativePath);
-  await fs.mkdir(path.dirname(plan.destination), { recursive: true });
-  await git(path.dirname(plan.destination), ["clone", "--", plan.url, plan.destination], { timeoutMs: 15 * 60_000 });
+  await gitClone(plan.url, plan.destination, { timeoutMs: 15 * 60_000 });
 }
 
 /**

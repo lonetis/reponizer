@@ -1,4 +1,6 @@
+import { getPreferenceValues } from "@raycast/api";
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
@@ -39,6 +41,8 @@ function gitEnv(): NodeJS.ProcessEnv {
 export interface GitOptions {
   /** Defaults to 15s; network operations should pass a higher value. */
   timeoutMs?: number;
+  /** Overrides what the command name implies for REPONIZER_GIT_ACCESS (a clone from a local file is `local`). */
+  access?: "local" | "network";
 }
 
 export class GitError extends Error {
@@ -95,6 +99,40 @@ const BASE_CONFIG = ["-c", "log.showSignature=false", "-c", "core.fsmonitor=fals
  */
 const HOOK_COMMANDS = new Set(["pull", "push", "merge", "commit", "clone"]);
 
+/** Commands that reach a remote: a wrapper grants network, SSH agent and credentials to these alone. */
+const NETWORK_COMMANDS = new Set(["fetch", "pull", "push", "clone", "ls-remote"]);
+
+/**
+ * The program run as git: the "Git Executable" preference, else `git` from the repaired PATH. A wrapper
+ * there (say, one that runs git in a sandbox) learns what a call needs from how it is started: its working
+ * directory is the repository (for a clone the new, empty folder), and `REPONIZER_GIT_ACCESS` says
+ * `network` or `local`. Checked on every call, so a fixed preference takes effect at once.
+ */
+function gitProgram(): string {
+  const configured = getPreferenceValues<Preferences>().gitExecutable?.trim();
+  if (!configured) return "git";
+  try {
+    if (!path.isAbsolute(configured)) throw new Error("not an absolute path");
+    fs.accessSync(configured, fs.constants.X_OK);
+    if (!fs.statSync(configured).isFile()) throw new Error("not a file");
+  } catch {
+    throw new GitError(
+      `Git Executable "${configured}" is not an executable file. Fix it in the extension preferences.`,
+      [],
+      "",
+    );
+  }
+  return configured;
+}
+
+/** The environment of one call: the repaired one plus what a wrapper needs to know. */
+function callEnv(args: string[], access?: GitOptions["access"]): NodeJS.ProcessEnv {
+  return {
+    ...gitEnv(),
+    REPONIZER_GIT_ACCESS: access ?? (NETWORK_COMMANDS.has(subcommand(args)) ? "network" : "local"),
+  };
+}
+
 /** The git command of `args`, past leading options such as `--literal-pathspecs`. */
 function subcommand(args: string[]): string {
   return args.find((arg) => !arg.startsWith("-")) ?? "";
@@ -109,13 +147,15 @@ function gitArgs(cwd: string, args: string[]): string[] {
 /** Run git in `cwd` and return trimmed stdout. Throws GitError with stderr detail on failure. */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", gitArgs(cwd, args), {
-      env: gitEnv(),
+    const { stdout } = await execFileAsync(gitProgram(), gitArgs(cwd, args), {
+      cwd,
+      env: callEnv(args, options.access),
       timeout: options.timeoutMs ?? 15_000,
       maxBuffer: 10 * 1024 * 1024,
     });
     return stdout.trimEnd();
   } catch (error) {
+    if (error instanceof GitError) throw error;
     const err = error as NodeJS.ErrnoException & { stderr?: string; killed?: boolean };
     const stderr = (err.stderr ?? "").trim();
     const reason = err.killed ? "timed out" : stderrReason(stderr) || err.message;
@@ -141,8 +181,8 @@ const KILLED_STATUS = 143;
  */
 export function startDetachedGit(cwd: string, args: string[], files: DetachedGitFiles, timeoutMs: number): void {
   const script = `
-output="$1"; status="$2"; seconds="$3"; shift 3
-git "$@" >"$output" 2>&1 &
+output="$1"; status="$2"; seconds="$3"; git="$4"; shift 4
+"$git" "$@" >"$output" 2>&1 &
 pid=$!
 ( elapsed=0
   while [ "$elapsed" -lt "$seconds" ] && kill -0 "$pid" 2>/dev/null; do sleep 1; elapsed=$((elapsed + 1)); done
@@ -153,8 +193,8 @@ echo "$?" >"$status.tmp" && mv "$status.tmp" "$status"
   const seconds = String(Math.ceil(timeoutMs / 1000));
   const child = spawn(
     "/bin/sh",
-    ["-c", script, "reponizer-git", files.output, files.status, seconds, ...gitArgs(cwd, args)],
-    { env: gitEnv(), detached: true, stdio: "ignore" },
+    ["-c", script, "reponizer-git", files.output, files.status, seconds, gitProgram(), ...gitArgs(cwd, args)],
+    { cwd, env: callEnv(args), detached: true, stdio: "ignore" },
   );
   child.unref();
 }
@@ -210,4 +250,85 @@ export async function run(
     maxBuffer: 10 * 1024 * 1024,
   });
   return { stdout, stderr };
+}
+
+/**
+ * Clones `source` into `destination`, run from inside that folder: created empty first (git accepts an
+ * empty one), so a wrapper that grants writes to its working directory alone grants the new repository,
+ * not its parent with the neighbouring repositories. A folder created here is removed again on failure.
+ */
+export async function gitClone(source: string, destination: string, options: GitOptions = {}): Promise<void> {
+  const created = !fs.existsSync(destination);
+  await fs.promises.mkdir(destination, { recursive: true });
+  try {
+    await git(destination, ["clone", "--", source, destination], options);
+  } catch (error) {
+    if (created) await fs.promises.rm(destination, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
+ * Runs git where no repository is yet (`ls-remote`): from a fresh empty folder, so a wrapper's write grant
+ * covers nothing else. The folder is removed afterwards.
+ */
+export async function gitOutsideRepo(args: string[], options: GitOptions = {}): Promise<string> {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "reponizer-git-"));
+  try {
+    return await git(dir, args, options);
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Moves a file, copying where a rename can't cross file systems. */
+async function moveFile(from: string, to: string): Promise<void> {
+  try {
+    await fs.promises.rename(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    await fs.promises.copyFile(from, to);
+    await fs.promises.rm(from, { force: true });
+  }
+}
+
+/**
+ * Copies the local repository `source` into `destination` as a clone would (its branches become
+ * `origin/*`, its checked-out branch is checked out, `origin` points at `source`), without one git call
+ * touching both: a wrapper that confines git to its working directory can't let a clone read another
+ * repository. So `source` writes a bundle of all its refs into its own `.git`, Reponizer moves the file
+ * over, and the clone runs inside `destination` — into a hidden folder, since git clones only into an
+ * empty one, whose contents then move up. Nothing reaches the network. A folder created here is removed
+ * again on failure, and the bundle never stays behind.
+ */
+export async function gitCopyRepo(source: string, destination: string, options: GitOptions = {}): Promise<void> {
+  const id = randomUUID();
+  const dotGit = path.join(source, ".git");
+  // A linked worktree's git dir lies outside its folder, out of a confined wrapper's reach.
+  const bundleDir = fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory() ? dotGit : source;
+  const sourceBundle = path.join(bundleDir, `reponizer-copy-${id}.bundle`);
+  const bundle = path.join(destination, `.reponizer-copy-${id}.bundle`);
+  const staging = path.join(destination, `.reponizer-copy-${id}`);
+  const created = !fs.existsSync(destination);
+  try {
+    await git(source, ["bundle", "create", sourceBundle, "--all"], options);
+    await fs.promises.mkdir(destination, { recursive: true });
+    await moveFile(sourceBundle, bundle);
+    await git(destination, ["clone", "--", bundle, staging], { ...options, access: "local" });
+    for (const name of await fs.promises.readdir(staging)) {
+      await fs.promises.rename(path.join(staging, name), path.join(destination, name));
+    }
+    await fs.promises.rm(staging, { recursive: true, force: true });
+    await fs.promises.rm(bundle, { force: true });
+    await git(destination, ["remote", "set-url", "--", "origin", source]);
+  } catch (error) {
+    await fs.promises.rm(sourceBundle, { force: true });
+    if (created) {
+      await fs.promises.rm(destination, { recursive: true, force: true });
+    } else {
+      await fs.promises.rm(bundle, { force: true });
+      await fs.promises.rm(staging, { recursive: true, force: true });
+    }
+    throw error;
+  }
 }
